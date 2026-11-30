@@ -133,11 +133,12 @@ export async function run(): Promise<void> {
   }
   async function cmdResult(terminal: vscode.Terminal, id: string): Promise<string> {
     const resultFile = path.join(cache, id + '.json');
+    // The fixture finishes writing the result before the CMD process exits.
+    await until(() => closed.has(terminal), 'CMD terminal did not close after Codex exited: ' + id);
     await until(() => fs.existsSync(resultFile), 'CMD fixture result was not written: ' + id);
     const result = JSON.parse(fs.readFileSync(resultFile, 'utf8').replace(/^\uFEFF/, '')) as { id: string; response: string; cwd: string };
     assert.equal(result.id, id);
     assert.equal(path.resolve(result.cwd).toLowerCase(), path.resolve(vscode.workspace.workspaceFolders![0].uri.fsPath).toLowerCase(), 'CMD must inherit the workspace cwd');
-    await until(() => closed.has(terminal), 'CMD terminal did not close after Codex exited: ' + id);
     await delay(180);
     assert.ok((traces.get(terminal) ?? '').includes('SMOKE_RESULT:' + id + ':' + result.response), 'CMD result must also be captured from the public execution stream');
     return result.response;

@@ -47,15 +47,22 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const armed = armedTerminals.has(terminal);
     const watching = executions.has(terminal);
+    const cmd = cmdTerminals.has(terminal);
+    const waitingForIntegration = !cmd && !terminal.shellIntegration;
     status.text = !armed ? '$(circle-large-outline) Codex Auto-Accept: OFF'
-      : watching ? '$(zap) Codex Auto-Accept: ON' : '$(clock) Codex Auto-Accept: 等待 Codex';
+      : watching ? '$(zap) Codex Auto-Accept: ON'
+      : '$(clock) Codex Auto-Accept: ' + (waitingForIntegration ? '等待 Shell Integration' : '等待 Codex');
     const state = notes.get(terminal) ?? (terminal.shellIntegration
       ? '等待可辨識的 Codex 互動指令。'
       : '尚未啟用 Shell Integration，無法讀取提示。');
-    const waiting = cmdTerminals.has(terminal)
+    const waiting = cmd
       ? '等待 CMD 啟動器接上 Codex 輸出；若啟動失敗，請重新執行「以 CMD 啟動 Codex」。點擊關閉。'
+      : waitingForIntegration ? '等 Shell Integration 就緒後再執行 codex。點擊關閉。'
       : '尚未接上 Codex 輸出；請結束目前工作階段，在 Shell Integration 啟用後重新執行 codex。點擊關閉。';
-    status.tooltip = '終端：' + terminal.name + '\n' + state + '\n' +
+    const terminalLabel = process.platform === 'win32' && armed && !watching && waitingForIntegration
+      ? `終端 #${audit.getTerminalId(terminal)}（${terminal.name}）`
+      : '終端：' + terminal.name;
+    status.tooltip = terminalLabel + '\n' + state + '\n' +
       (armed ? watching ? '正在監看，僅送出單次核准；點擊關閉。'
         : waiting
         : '點擊開啟這個終端的單次操作核准。');
@@ -149,6 +156,21 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
+  async function offerTerminalProfile(terminal: vscode.Terminal): Promise<void> {
+    const action = '選擇終端設定檔';
+    try {
+      const selected = await vscode.window.showInformationMessage(
+        `終端 #${audit.getTerminalId(terminal)} 的 Shell Integration 尚未就緒。若持續等待，可選擇標準的 PowerShell 7 終端。`, action,
+      );
+      if (selected !== action || disposed || !armedTerminals.has(terminal)) return;
+      await vscode.commands.executeCommand('workbench.action.terminal.newWithProfile');
+    } catch {
+      if (!disposed && armedTerminals.has(terminal)) {
+        void vscode.window.showWarningMessage('無法開啟終端設定檔選擇器。請從終端下拉選單選擇 PowerShell 7。');
+      }
+    }
+  }
+
   function toggle(): void {
     const terminal = vscode.window.activeTerminal;
     if (!terminal) {
@@ -161,23 +183,25 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage('Codex Auto-Accept：此 VS Code 不支援 Terminal Shell Integration API。');
       return;
     }
+    const record = executions.get(terminal);
     if (armedTerminals.has(terminal)) {
       disableTerminal(terminal);
     } else {
       armedTerminals.add(terminal);
-      audit.write('autoAccept.enabled', terminal, { sessionId: executions.get(terminal)?.id });
-      if (cmdTerminals.has(terminal) && !executions.has(terminal)) {
+      audit.write('autoAccept.enabled', terminal, { sessionId: record?.id });
+      if (record) {
+        setNote(terminal, '正在觀察 Codex 工作階段。', false);
+      } else if (cmdTerminals.has(terminal)) {
         setNote(terminal, '等待 CMD 啟動器接上 Codex 輸出。');
       } else if (!terminal.shellIntegration) {
-        setNote(terminal, '等待 Shell Integration；在它啟用後重新執行 codex。');
-        void vscode.window.showInformationMessage('Codex Auto-Accept：等待 Shell Integration，請在啟用後執行 codex。');
-      } else if (!executions.has(terminal)) {
-        setNote(terminal, '等待下一個可監看的 Codex 指令；請結束目前工作階段後重新執行 codex。');
+        setNote(terminal, '目前終端尚未提供 Shell Integration。');
+        if (process.platform === 'win32') void offerTerminalProfile(terminal);
+        else void vscode.window.showInformationMessage('Shell Integration 尚未就緒。請在整合就緒後執行 codex。');
       } else {
-        setNote(terminal, '正在觀察 Codex 工作階段。', false);
+        setNote(terminal, '等待下一個可監看的 Codex 指令；請結束目前工作階段後重新執行 codex。');
       }
     }
-    executions.get(terminal)?.session.setArmed(armedTerminals.has(terminal));
+    record?.session.setArmed(armedTerminals.has(terminal));
     updateStatus();
   }
 

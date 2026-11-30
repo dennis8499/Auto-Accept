@@ -24,16 +24,18 @@ export class AuditLog {
 
   constructor(private readonly output: Pick<LogOutputChannel, 'info' | 'warn' | 'error'>) {}
 
+  getTerminalId(terminal: Terminal): number {
+    let terminalId = this.terminalIds.get(terminal);
+    if (terminalId === undefined) {
+      terminalId = this.nextTerminalId++;
+      this.terminalIds.set(terminal, terminalId);
+    }
+    return terminalId;
+  }
+
   write(event: AuditEvent, terminal?: Terminal, details: AuditDetails = {}, level: 'info' | 'warn' | 'error' = 'info'): void {
     try {
-      let terminalId: number | undefined;
-      if (terminal) {
-        terminalId = this.terminalIds.get(terminal);
-        if (terminalId === undefined) {
-          terminalId = this.nextTerminalId++;
-          this.terminalIds.set(terminal, terminalId);
-        }
-      }
+      const terminalId = terminal ? this.getTerminalId(terminal) : undefined;
       const record = {
         timestamp: new Date().toISOString(), event, runId: this.runId,
         terminalId, terminalName: terminal?.name, ...details,

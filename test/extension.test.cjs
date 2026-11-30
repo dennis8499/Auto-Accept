@@ -64,6 +64,7 @@ function host(t, options = {}) {
   let throwLogs = false;
   const warnings = [];
   const information = [];
+  const invokedCommands = [];
   const created = [];
   const commands = new Map();
   const events = Object.fromEntries(['active', 'close', 'start', 'end', 'integration'].map(name => [name, emitter()]));
@@ -85,7 +86,11 @@ function host(t, options = {}) {
       };
     },
     createStatusBarItem: () => status,
-    showInformationMessage: text => information.push(text),
+    showInformationMessage(text, ...actions) {
+      return new Promise(choose => {
+        information.push({ text, actions, choose });
+      });
+    },
     showWarningMessage: text => warnings.push(text),
     activeTextEditor: options.editorFolder ? { document: { uri: { scheme: 'file', path: '/editor/file.ts' } } } : undefined,
     createTerminal(creationOptions) {
@@ -111,7 +116,13 @@ function host(t, options = {}) {
     window, StatusBarAlignment: { Right: 1 }, ThemeColor: class { constructor(id) { this.id = id; } },
     TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 },
     workspace: { workspaceFolders: options.folders, getWorkspaceFolder: () => options.editorFolder },
-    commands: { registerCommand(name, callback) { commands.set(name, callback); return { dispose: () => commands.delete(name) }; } },
+    commands: {
+      registerCommand(name, callback) { commands.set(name, callback); return { dispose: () => commands.delete(name) }; },
+      async executeCommand(...args) {
+        invokedCommands.push(args);
+        if (options.commandError) throw options.commandError;
+      },
+    },
   };
   const exports = {};
   const compiled = path.resolve(__dirname, '../out/extension.js');
@@ -135,7 +146,7 @@ function host(t, options = {}) {
   exports.activate(context);
   t.after(() => exports.deactivate());
   return {
-    a, clock, lines, logs, channels, warnings, information, created, events, status, window,
+    a, clock, lines, logs, channels, warnings, information, invokedCommands, created, events, status, window,
     records: event => logs.map(log => log.record).filter(record => !event || record.event === event),
     failLogs: () => { throwLogs = true; },
     toggle: () => commands.get('codexAutoAccept.toggle')(),
@@ -183,7 +194,7 @@ test('CMD launch rejects non-Windows hosts and reports createTerminal failures',
   const nonWindows = host(t, { platform: 'linux' });
   nonWindows.startCmd();
   assert.equal(nonWindows.created.length, 0);
-  assert.match(nonWindows.information[0], /Windows 擴充套件主機/);
+  assert.match(nonWindows.information[0].text, /Windows 擴充套件主機/);
   assert.equal(nonWindows.clock.tasks.size, 0);
   const failed = host(t, { createError: new Error('shell missing') });
   failed.startCmd();
@@ -293,18 +304,145 @@ test('ON requires a watched execution; arming an existing terminal shows restart
   assert.match(h.status.text, /等待 Codex$/);
 });
 
-test('missing shell integration stays waiting and repeated property updates do not spam logs', t => {
+test('waiting for shell integration precedes waiting for Codex', t => {
   const h = host(t);
   h.a.shellIntegration = undefined;
   h.toggle();
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.text, /等待 Shell Integration$/);
   assert.match(h.status.tooltip, /Shell Integration/);
+  h.clock.advance(1000);
+  assert.deepEqual(h.a.sends, []);
   h.a.shellIntegration = {};
   h.events.integration.fire({ terminal: h.a });
   const count = h.lines.length;
   for (let index = 0; index < 5; index++) h.events.integration.fire({ terminal: h.a });
   assert.equal(h.lines.length, count);
   assert.match(h.status.text, /等待 Codex$/);
+});
+
+test('the Windows profile picker leaves the new terminal OFF until explicitly armed', async t => {
+  const h = host(t);
+  h.a.shellIntegration = undefined;
+  h.toggle();
+  const [notification] = h.information;
+  assert.match(notification.text, /PowerShell 7/);
+  assert.deepEqual(notification.actions, ['選擇終端設定檔']);
+  notification.choose(notification.actions[0]);
+  await settle();
+  assert.deepEqual(h.invokedCommands, [['workbench.action.terminal.newWithProfile']]);
+
+  const replacement = terminal('PowerShell 7');
+  h.window.activeTerminal = replacement;
+  h.events.active.fire(replacement);
+  assert.match(h.status.text, /: OFF$/);
+  const running = execution();
+  h.start(running, replacement);
+  running.write(frame(approval()));
+  await settle();
+  h.clock.advance(120);
+  assert.deepEqual(replacement.sends, []);
+
+  h.toggle();
+  assert.match(h.status.text, /: ON$/);
+  h.clock.advance(120);
+  assert.deepEqual(replacement.sends, [['y', false]]);
+  assert.deepEqual(h.a.sends, []);
+  running.finish();
+});
+
+test('dismissing the recovery notification keeps the terminal waiting', async t => {
+  const h = host(t);
+  h.a.shellIntegration = undefined;
+  h.toggle();
+  h.information[0].choose(undefined);
+  await settle();
+  assert.deepEqual(h.invokedCommands, []);
+  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.deepEqual(h.a.sends, []);
+});
+
+test('same-name terminals keep distinct recovery notifications after one closes', async t => {
+  const h = host(t);
+  const first = terminal('PowerShell 7', false);
+  const second = terminal(first.name, false);
+
+  h.window.activeTerminal = first;
+  h.toggle();
+  const [firstEnabled] = h.records('autoAccept.enabled');
+  const firstLabel = new RegExp('終端 #' + firstEnabled.terminalId + '\\b');
+  assert.match(h.status.tooltip, firstLabel);
+
+  h.window.activeTerminal = second;
+  h.toggle();
+  const [, secondEnabled] = h.records('autoAccept.enabled');
+  const secondLabel = new RegExp('終端 #' + secondEnabled.terminalId + '\\b');
+  assert.notEqual(firstEnabled.terminalId, secondEnabled.terminalId);
+  assert.match(h.status.tooltip, secondLabel);
+  const [firstNotice, secondNotice] = h.information;
+  assert.notEqual(firstNotice.text, secondNotice.text);
+  assert.match(firstNotice.text, firstLabel);
+  assert.match(secondNotice.text, secondLabel);
+
+  h.events.close.fire(second);
+  h.window.activeTerminal = first;
+  h.events.active.fire(first);
+  assert.match(h.status.tooltip, firstLabel);
+  secondNotice.choose(secondNotice.actions[0]);
+  await settle();
+  assert.deepEqual(h.invokedCommands, []);
+  firstNotice.choose(firstNotice.actions[0]);
+  await settle();
+  assert.deepEqual(h.invokedCommands, [['workbench.action.terminal.newWithProfile']]);
+
+  h.clock.advance(1000);
+  assert.deepEqual(first.sends, []);
+  assert.deepEqual(second.sends, []);
+  h.toggle();
+  h.toggle();
+  assert.equal(h.records('autoAccept.enabled').at(-1).terminalId, firstEnabled.terminalId);
+  assert.equal(h.information.at(-1).text, firstNotice.text);
+});
+
+for (const [reason, invalidate] of [
+  ['terminal close', h => h.events.close.fire(h.a)],
+  ['disarming', h => h.toggle()],
+  ['extension deactivation', h => h.deactivate()],
+]) {
+  test('the recovery notification becomes inactive after ' + reason, async t => {
+    const h = host(t);
+    h.a.shellIntegration = undefined;
+    h.toggle();
+    const [notification] = h.information;
+    assert.deepEqual(notification.actions, ['選擇終端設定檔']);
+    invalidate(h);
+    notification.choose(notification.actions[0]);
+    await settle();
+    assert.deepEqual(h.invokedCommands, []);
+    assert.deepEqual(h.a.sends, []);
+  });
+}
+
+test('a failed profile picker gives terminal dropdown guidance', async t => {
+  const h = host(t, { commandError: new Error('picker unavailable') });
+  h.a.shellIntegration = undefined;
+  h.toggle();
+  const [notification] = h.information;
+  notification.choose(notification.actions[0]);
+  await settle();
+  assert.deepEqual(h.invokedCommands, [['workbench.action.terminal.newWithProfile']]);
+  assert.equal(h.warnings.length, 1);
+  assert.match(h.warnings[0], /終端下拉選單.*PowerShell 7/);
+  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.deepEqual(h.a.sends, []);
+});
+
+test('non-Windows terminals wait for shell integration without the profile picker', t => {
+  const h = host(t, { platform: 'linux' });
+  h.a.shellIntegration = undefined;
+  h.toggle();
+  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.match(h.information[0].text, /Shell Integration/);
+  assert.deepEqual(h.information[0].actions, []);
 });
 
 test('duplicate execution starts preserve pending input and never reread or resend', async t => {

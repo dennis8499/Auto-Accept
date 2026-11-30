@@ -18,7 +18,7 @@ code --install-extension .\codex-auto-accept-0.1.4.vsix
 
 1. 在 VS Code 的終端執行 `codex`。
 2. 點擊右下角的 **Codex Auto-Accept: OFF**，開啟目前終端的自動核准。
-3. 狀態變為 **ON** 表示已接上 Codex 輸出，支援的操作核准會自動送出單次同意 `y`。若顯示 **等待 Codex**，請結束目前工作階段，在 Shell Integration 啟用後重新執行 `codex`。
+3. 狀態變為 **ON** 表示已接上 Codex 輸出，支援的操作核准會自動送出單次同意 `y`。若顯示 **等待 Shell Integration** 或 **等待 Codex**，可依下表辨識原因。
 4. 再次點擊即可關閉。切換到其他終端時，開關顯示該終端的狀態。
 
 也可以從命令選單執行 **Codex Auto-Accept: 切換目前終端的自動核准**，命令 ID 為 `codexAutoAccept.toggle`。
@@ -28,7 +28,8 @@ code --install-extension .\codex-auto-accept-0.1.4.vsix
 | 狀態 | 意義 |
 | --- | --- |
 | OFF | 自動核准已關閉 |
-| 等待 Codex | 開關已開啟，等待接上可辨識的 Codex 工作階段；依工具提示重新執行 `codex` |
+| 等待 Shell Integration | 開關已開啟，目前終端的 Shell Integration 尚未就緒。請等整合就緒後再執行 `codex` |
+| 等待 Codex | 開關已開啟，等待可監看的 Codex 指令或 CMD 啟動器接上輸出 |
 | ON | 正在監看 Codex，完整且支援的核准選單會自動接受 |
 
 ### 使用 CMD（Windows）
@@ -73,7 +74,8 @@ code --install-extension .\codex-auto-accept-0.1.4.vsix
 
 日誌檔案由 VS Code 保存及清理。可在命令選單執行 **Developer: Open Logs Folder**，於目前或過去工作階段的 `window*/exthost` 下尋找 `Codex Auto-Accept.log`（檔名前可能有編號）。重新開啟 VS Code 後，Output 顯示新的工作階段；舊紀錄從日誌資料夾查看，保存期限依 VS Code 原生清理規則。同一提示重繪不會重複記錄核准或相同診斷；一般重繪途中短暫不完整的畫面會等穩定後才記錄。
 
-- **沒有 Shell Integration：**在 VS Code 設定啟用 `terminal.integrated.shellIntegration.enabled`，重新開啟受支援的終端。在 Windows 可使用 PowerShell 7（`pwsh`），或從命令選單以 CMD 專用指令啟動 Codex。
+- **等待 Shell Integration** 時，將滑鼠移到終端分頁查看整合狀態。確認目前資料夾已啟用 `terminal.integrated.shellIntegration.enabled`，再建立受支援的終端。
+- **Windows 開啟資料夾後持續等待 Shell Integration** 時，在工作區與使用者設定比對 `terminal.integrated.defaultProfile.windows` 和 `terminal.integrated.profiles.windows`。即使自動注入已啟用，`-NoProfile` 等自訂啟動參數仍可能使 VS Code 略過注入。按通知中的 **選擇終端設定檔**，或從終端下拉選單選擇標準的 PowerShell 7（`pwsh.exe`）。新終端的整合就緒後，重新執行 `codex`，再開啟該終端的自動核准。
 - **CMD 找不到 Codex 或啟動失敗：**確認 `codex` 已加入擴充套件所在 Windows 環境的 PATH，重新開啟 VS Code 後再執行 CMD 專用指令。啟動失敗時會顯示原因，該工作階段不會自動送出輸入。
 - **CMD 啟動逾時：**啟動器在 15 秒內未接上 Codex 輸出時會顯示原因並關閉自動核准。可繼續手動操作，或關閉終端後重新執行 CMD 專用指令。
 - **VS Code 1.93 的快速相同核准：**舊版終端可能合併兩次核准之間的過場畫面。無法確認前次已結束時，下一次相同操作會保留手動回答。
