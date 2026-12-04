@@ -1,5 +1,21 @@
 # 驗證紀錄
 
+## 2026-12-04 官方 Codex Chat 單次核准
+
+版本 `0.2.0`，核准計畫 v2，Git 基準 `be91fd2`。兩輪獨立的程式碼與執行審查均完成，最終驗收通過 3／3 項。驗收環境使用 Windows x64、VS Code 1.149.0、官方擴充 26.1123.101703 及內附 App Server 0.173.0-alpha.4.1。
+
+| 需求與驗收 | 通過證據 |
+| --- | --- |
+| REQ-01／AC-01 設定及還原 | `chat-configure-application-setting` 確認啟動器路徑和同步排除項。 `chat-killed-launcher-stops-its-relay-and-app-server` 確認三個測試程序皆退出。 `chat-restore-and-one-native-audit-entry-per-auto-approval` 確認移除覆寫、保留既有同步排除項，並在重載後透過原側邊欄完成手動核准。 |
+| REQ-02／AC-02 作用範圍 | `chat-two-windows-sharing-workspace-keep-separate-approval-state`、`chat-reload-of-enabled-window-starts-off` 和 `Chat rejects a sibling workspace path and leaves its pending request available for manual approval` 通過。終端整合在 VS Code 1.149.0 通過 48 項，在 1.93.0 分開通過 PowerShell 23 項與 CMD 28 項。 |
+| REQ-03／AC-03 協定及套件 | `chat-off-to-on-answers-native-pending-approval` 通過。 `Chat classifies each supported approval and retains its actual operation` 涵蓋五種核准。 `Chat revokes delayed permits on OFF and considers still pending requests on ON` 驗證撤銷與待核准。 `npm test` 共 163 項通過，VSIX 建置、內容檢查和隔離安裝均以退出碼 0 完成。 |
+
+官方側邊欄在隔離的 VS Code 與 Codex 資料目錄，使用內附的真實 App Server 和本機 Responses 測試服務。 `node scripts/run-chat-integration.cjs` 的六項檢查通過，證據位於 `.cache/chat-integration-55UR42`。該次使用的啟動器與六個 Chat 模組和發行建置逐一比對相符。
+
+終端驗收使用模擬 CLI 提示。測試的非 Codex 啟動案例沿用測試環境的 PowerShell 7，CMD 隔離案例在第二個終端完成後輸入手動回覆。手動關閉案例置於 CMD 群組最後，避免 VS Code 1.93.0 的 ptyHost 終止影響後續案例。結果保存在 `.cache/integration/chat-release-final-*-results.txt`。
+
+審查修正涵蓋回合變更後的手動回覆、重建啟動器時的同步排除歸屬、超出紀錄管線大小的手動核准，以及重載與工作目錄邊界的驗收。最終套件 SHA-256 為 `9F1077B1DC7EE1FC34318AF93EA89BB34FB9F2F895ECB76C984405567B105645`。
+
 ## 2026-10-19：CMD 專用啟動指令
 
 版本：0.1.4。Node.js 24.21.0、Windows x64、可攜式 PowerShell 7.6.7；使用 VS Code 1.93 API 型別編譯。

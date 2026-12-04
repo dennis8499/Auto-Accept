@@ -1,0 +1,254 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import * as path from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { readBridge, relayBackend } from './chatInstall';
+import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
+import { APP_SERVER_VERSION, asId, asObject, ChatApproval, ChatApprovals, IDE_VERSION, JsonObject,
+  localPath, parseObject, RequestId } from './chatProtocol';
+
+const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
+const LAUNCHER_PID = 'CODEX_AUTO_ACCEPT_CHAT_LAUNCHER_PID';
+
+/** Keep the original bytes, including malformed, oversized and incomplete lines. */
+export async function forwardLines(source: Readable, destination: Writable,
+  inspect: (line: Buffer) => boolean, unsafe: () => void): Promise<void> {
+  let buffered: Buffer[] = [];
+  let bytes = 0;
+  let oversized = false;
+  const forward = async (buffer: Buffer) => {
+    if (!destination.write(buffer)) await once(destination, 'drain');
+  };
+  for await (const chunk of source) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let offset = 0;
+    while (offset < data.length) {
+      const newline = data.indexOf(10, offset);
+      const end = newline < 0 ? data.length : newline + 1;
+      const segment = data.subarray(offset, end);
+      offset = end;
+      if (!oversized && bytes + segment.length > MAX_FRAME_BYTES) {
+        unsafe();
+        for (const previous of buffered) await forward(previous);
+        buffered = [];
+        bytes = 0;
+        oversized = true;
+      }
+      if (oversized) {
+        await forward(segment);
+        if (newline >= 0) oversized = false;
+      } else if (newline >= 0) {
+        const frame = buffered.length > 0 ? Buffer.concat([...buffered, segment], bytes + segment.length) : segment;
+        buffered = [];
+        bytes = 0;
+        if (inspect(frame)) await forward(frame);
+      } else {
+        buffered.push(segment);
+        bytes += segment.length;
+      }
+    }
+  }
+  for (const partial of buffered) await forward(partial);
+}
+
+export class RelayApprovals {
+  private generation = -1;
+  private enabled = false;
+  private nextTicket = 1;
+  private readonly waiting = new Map<number, { approval: ChatApproval; audit: JsonObject }>();
+  private sent = new WeakSet<ChatApproval>();
+
+  constructor(private readonly approvals: ChatApprovals, private readonly send: (message: JsonObject) => void,
+    private readonly writeReply: (message: JsonObject, written: () => void) => void,
+    private readonly canWrite: () => boolean) {}
+
+  receive(message: JsonObject): void {
+    if (message.type === 'state' && typeof message.generation === 'number'
+      && message.generation > this.generation && typeof message.enabled === 'boolean') {
+      this.generation = message.generation;
+      this.enabled = message.enabled;
+      this.waiting.clear();
+      this.sent = new WeakSet<ChatApproval>();
+      this.send({ type: 'ack', generation: this.generation });
+      for (const approval of this.approvals.candidates()) this.consider(approval);
+    } else if (message.type === 'permit' && typeof message.ticket === 'number'
+      && this.enabled && message.generation === this.generation) {
+      const waiting = this.waiting.get(message.ticket);
+      this.waiting.delete(message.ticket);
+      if (message.allowed !== true || !waiting || !this.canWrite() || !this.approvals.claim(waiting.approval)) return;
+      const { requestId, result } = waiting.approval;
+      this.writeReply({ id: requestId, result }, () => this.send(waiting.audit));
+    }
+  }
+
+  consider(approval: ChatApproval): void {
+    if (!this.enabled || this.sent.has(approval) || !this.canWrite()) return;
+    this.sent.add(approval);
+    const { requestId, threadId, turnId, kind, content } = approval;
+    const audit = { type: 'sent', requestId, threadId, turnId, kind, content };
+    // A record can grow after the operation details are escaped again for the pipe.
+    if (Buffer.byteLength(JSON.stringify(audit)) > MAX_FRAME_BYTES) return;
+    const ticket = this.nextTicket++;
+    this.waiting.set(ticket, { approval, audit });
+    this.send({ type: 'permit', generation: this.generation, ticket, cwd: approval.cwd });
+  }
+
+  close(): void {
+    this.enabled = false;
+    this.waiting.clear();
+  }
+}
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch { return false; }
+}
+
+function relay(): void {
+  const installation = readBridge(__dirname);
+  const backend = installation && relayBackend(installation, process.env.PATH);
+  if (!installation || !backend) {
+    process.stderr.write('Codex Auto-Accept: bundled Codex executable unavailable. Restore the Codex Chat setting.\n');
+    process.exitCode = 1;
+    return;
+  }
+  const args = process.argv.slice(2);
+  const hostPid = Number(process.env[HOST_PID]);
+  const launcherPid = Number(process.env[LAUNCHER_PID]);
+  const hasLauncher = Number.isSafeInteger(launcherPid) && launcherPid > 0 && launcherPid === process.ppid;
+  const env = { ...process.env };
+  delete env[HOST_PID];
+  delete env[LAUNCHER_PID];
+  delete env.ELECTRON_RUN_AS_NODE;
+  const codex = spawn(backend.executable, args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+
+  let peer: ChatPeer | undefined;
+  let control: RelayApprovals | undefined;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let watcher: ReturnType<typeof setInterval> | undefined;
+  let stopping = false;
+  let compatible = backend.compatible && hasLauncher && Number.isSafeInteger(hostPid) && hostPid > 0
+    && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'codex_vscode' && args.includes('app-server');
+  let initialized = false;
+  let initId: RequestId | undefined;
+  let defaultLocal = false;
+  const approvals = new ChatApprovals(() => defaultLocal);
+
+  const canWrite = () => compatible && initialized && !stopping && alive(launcherPid) && codex.stdin.writable;
+  const disconnect = () => {
+    clearTimeout(reconnect);
+    control?.close();
+    peer?.close();
+    control = undefined;
+    peer = undefined;
+  };
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    disconnect();
+    approvals.stopTracking();
+    process.stdin.destroy();
+    clearInterval(watcher);
+    codex.stdin.end();
+    killTimer = setTimeout(() => codex.kill(), 2000);
+    killTimer.unref();
+  };
+  const unsafe = () => {
+    compatible = false;
+    disconnect();
+    approvals.stopTracking();
+  };
+
+  const connect = () => {
+    if (!canWrite() || peer) return;
+    const socket = createConnection(chatPipe(hostPid));
+    const connection = new ChatPeer(socket);
+    peer = connection;
+    connection.onClose(() => {
+      if (peer !== connection) return;
+      disconnect();
+      if (canWrite()) {
+        reconnect = setTimeout(connect, 500);
+        reconnect.unref();
+      }
+    });
+    socket.once('connect', () => authenticateChatPeer(connection, installation.secret, 'relay', () => {
+      const active = new RelayApprovals(approvals, message => connection.send(message), (message, done) => {
+        codex.stdin.write(JSON.stringify(message) + '\n', error => {
+          if (error) stop();
+          else done();
+        });
+      }, canWrite);
+      control = active;
+      connection.receive = message => active.receive(message);
+    }));
+  };
+
+  const fromIde = (line: Buffer): boolean => {
+    const message = parseObject(line);
+    if (!message) {
+      unsafe();
+      return true;
+    }
+    if (compatible && message.method === 'initialize' && !initialized) {
+      const client = asObject(asObject(message.params)?.clientInfo);
+      const id = asId(message.id);
+      if (id === undefined || client?.version !== IDE_VERSION || client.title !== 'Codex Extension') unsafe();
+      else initId = id;
+    }
+    return approvals.observeClient(message);
+  };
+
+  const fromCodex = (line: Buffer): boolean => {
+    const message = parseObject(line);
+    if (!message) {
+      unsafe();
+      return true;
+    }
+    if (compatible && !initialized && initId !== undefined && message.id === initId && !message.method) {
+      const result = asObject(message.result);
+      const userAgent = result?.userAgent;
+      if (typeof userAgent !== 'string' || !userAgent.split(/\s+/, 1)[0].endsWith('/' + APP_SERVER_VERSION)) {
+        unsafe();
+      } else {
+        const codexHome = localPath(result?.codexHome);
+        defaultLocal = codexHome !== undefined && !env.CODEX_EXEC_SERVER_URL?.trim()
+          && !existsSync(path.join(codexHome, 'environments.toml'));
+        initialized = true;
+        connect();
+      }
+    }
+    if (compatible && initialized) {
+      const approval = approvals.observeServer(message);
+      if (approval) control?.consider(approval);
+    }
+    return true;
+  };
+
+  if (hasLauncher) {
+    watcher = setInterval(() => { if (!alive(launcherPid)) stop(); }, 500);
+    watcher.unref();
+  }
+  codex.stderr.pipe(process.stderr, { end: false });
+  codex.stdin.on('error', stop);
+  process.stdout.on('error', stop);
+  process.stderr.on('error', stop);
+  codex.once('error', error => {
+    process.stderr.write('Codex Auto-Accept: App Server could not start (' + error.name + ').\n');
+    stop();
+  });
+  codex.once('close', code => {
+    clearTimeout(killTimer);
+    clearInterval(watcher);
+    disconnect();
+    process.stdin.destroy();
+    process.exitCode = code ?? 1;
+  });
+  void forwardLines(process.stdin, codex.stdin, fromIde, unsafe).then(stop, stop);
+  void forwardLines(codex.stdout, process.stdout, fromCodex, unsafe).catch(stop);
+}
+
+if (require.main === module) relay();

@@ -1,15 +1,15 @@
 # Codex Auto-Accept
 
-在 **VS Code 終端**中自動接受 Codex CLI 的單次操作核准。每個終端有獨立開關，預設 OFF；一般提問與方案選擇保留手動回答。
+在 **VS Code 終端**與 **官方 Codex Chat 側邊欄**自動接受支援的單次操作核准。終端按個別終端控制，Chat 按 VS Code 視窗控制。兩者預設 OFF，一般提問與方案選擇由使用者回答。
 
 ## 安裝
 
-需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
+終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.1.5.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.0.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.1.5.vsix
+code --install-extension .\codex-auto-accept-0.2.0.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -44,6 +44,19 @@ code --install-extension .\codex-auto-accept-0.1.5.vsix
 
 此指令需要擴充套件執行於 Windows。它只監看由此指令啟動的 Codex；既有 CMD 終端、已經執行中的 Codex，以及 VS Code 外的 CMD 視窗不會被接管。要使用 `resume`、`fork` 或自訂啟動參數，請使用上方受支援的一般終端。
 
+### 使用官方 Codex Chat（Windows x64）
+
+Chat 功能使用官方擴充 `openai.chatgpt` 內附的 Codex。這版對應擴充 `26.1123.101703` 和內附 App Server `0.173.0-alpha.4.1`，以 VS Code `1.149.0` 為驗收環境。
+
+1. 開啟受信任的本機資料夾。在命令選單執行 **Codex Auto-Accept: 設定 Codex Chat 自動核准**（`codexAutoAccept.configureChat`），再重新載入 VS Code。
+2. 開啟官方 Codex 側邊欄，點擊 **Codex Chat Auto-Accept: OFF**，或執行 `codexAutoAccept.toggleChat`。ON 表示目前視窗所開工作區的本機對話可自動送出單次同意。
+3. 再次點擊可關閉。視窗重新載入、轉接器斷線或工作區變動時回到 OFF。
+4. 要復原啟動方式，在命令選單執行 **Codex Auto-Accept: 還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
+
+設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
+
+Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端與 WSL 對話走官方的核准流程。官方版本更新後，若相容性未確認，請依側邊欄提示手動核准。
+
 ## 接受的提示
 
 | 操作 | 支援的英文標題 | 同意範圍 |
@@ -72,6 +85,8 @@ code --install-extension .\codex-auto-accept-0.1.5.vsix
 
 `approval.sent` 表示已送出單次核准輸入，包含 `kind` 與 `content`，不代表操作已成功執行。`content` 保留確認當下可見的核准標題、理由、指令、檔案差異或其他操作內容，排除核准選單及歷史畫面；換行、引號及控制字元以 JSON 跳脫保存。內容不自動摘要或遮罩，CLI 省略或畫面未顯示的資訊不補推。
 
+Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。
+
 日誌檔案由 VS Code 保存及清理。可在命令選單執行 **Developer: Open Logs Folder**，於目前或過去工作階段的 `window*/exthost` 下尋找 `Codex Auto-Accept.log`（檔名前可能有編號）。重新開啟 VS Code 後，Output 顯示新的工作階段；舊紀錄從日誌資料夾查看，保存期限依 VS Code 原生清理規則。同一提示重繪不會重複記錄核准或相同診斷；一般重繪途中短暫不完整的畫面會等穩定後才記錄。
 
 - **等待 Shell Integration** 時，將滑鼠移到終端分頁查看整合狀態。確認目前資料夾已啟用 `terminal.integrated.shellIntegration.enabled`，再建立受支援的終端。
@@ -85,8 +100,6 @@ code --install-extension .\codex-auto-accept-0.1.5.vsix
 - **選項未完整顯示：**若終端太小，Codex 可能裁掉拒絕選項。放大終端以顯示完整核准選單，或手動核准。
 - **輸出讀取或送出失敗：**該終端會自動切換 OFF。修正問題、重新執行 Codex 後再開啟。
 
-此版本作用於終端中的 Codex CLI。Codex 側邊欄與桌面 App 的核准流程不在此擴充套件的支援範圍。
-
 ## 開發與測試
 
 建置工具需要 Node.js 22 以上。執行時沒有額外 npm 相依套件。
@@ -99,6 +112,8 @@ npm run verify:package
 ```
 
 `npm test` 使用 Node 內建測試器。按 F5 可以啟動擴充套件開發宿主；`npm run watch` 可持續編譯。
+
+Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。若安裝位置不同，可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定 VS Code 執行檔與官方擴充目錄。
 
 Windows 的 CMD 與 PowerShell 終端整合測試使用獨立 VS Code 使用者資料與擴充套件目錄，不變更日常使用的設定：
 

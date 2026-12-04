@@ -1,8 +1,8 @@
 {
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
-  "description": "自動接受 VS Code 終端中 Codex CLI 的單次操作核准，保留一般提問手動回答。",
-  "version": "0.1.5",
+  "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
+  "version": "0.2.0",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -29,16 +29,32 @@
         "command": "codexAutoAccept.startCmd",
         "title": "Codex Auto-Accept: 以 CMD 啟動 Codex",
         "enablement": "isWindows"
+      },
+      {
+        "command": "codexAutoAccept.configureChat",
+        "title": "Codex Auto-Accept: 設定 Codex Chat 自動核准",
+        "enablement": "isWindows && !remoteName"
+      },
+      {
+        "command": "codexAutoAccept.restoreChat",
+        "title": "Codex Auto-Accept: 還原 Codex Chat 設定",
+        "enablement": "isWindows && !remoteName"
+      },
+      {
+        "command": "codexAutoAccept.toggleChat",
+        "title": "Codex Auto-Accept: 切換此視窗的 Codex Chat 自動核准",
+        "enablement": "isWindows && !remoteName"
       }
     ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && node scripts/build-chat-launcher.cjs",
     "watch": "tsc -watch -p ./",
     "test": "npm run compile && node --test test/*.test.cjs",
     "test:integration": "npm run compile && node scripts/run-integration.cjs",
-    "package": "vsce package --no-dependencies --allow-missing-repository --out codex-auto-accept-0.1.5.vsix",
+    "test:chat-integration": "npm run compile && node scripts/run-chat-integration.cjs",
+    "package": "vsce package --no-dependencies --allow-missing-repository --out codex-auto-accept-0.2.0.vsix",
     "verify:package": "node scripts/verify-package.cjs"
   },
   "devDependencies": {

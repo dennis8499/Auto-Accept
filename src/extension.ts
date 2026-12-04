@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { AutoAcceptSession } from './autoAcceptSession';
 import { identifyCodexCommand } from './codexCommand';
 import { AuditDetails, AuditLog } from './auditLog';
+import { activateChat } from './chatExtension';
 
 interface WatchedExecution {
   id: number;
@@ -33,6 +34,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const notes = new WeakMap<vscode.Terminal, string>();
   const cmdTerminals = new Map<vscode.Terminal, CmdLaunch>();
   const subscriptions: vscode.Disposable[] = [output, status];
+  try {
+    const chat = activateChat(vscode, context, audit);
+    if (chat) subscriptions.unshift(chat);
+  } catch (error) {
+    audit.write('watch.error', undefined, { source: 'chat', reason: String(error) }, 'warn');
+  }
   let disposed = false;
   let nextSessionId = 1;
   const available = typeof vscode.window.onDidStartTerminalShellExecution === 'function';

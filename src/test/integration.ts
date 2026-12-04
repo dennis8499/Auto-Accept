@@ -85,10 +85,10 @@ export async function run(): Promise<void> {
     traces.set(terminal, '');
     const fixture = process.env.CODEX_AUTO_ACCEPT_TEST_FIXTURE ?? path.join(root, 'test', 'fixtures', 'codex.ps1');
     const program = otherProgram
-      ? '& powershell.exe -NoProfile -File ' + quote(fixture)
+      ? '& ' + quote(process.env.CODEX_AUTO_ACCEPT_PWSH ?? 'pwsh.exe') + ' -NoProfile -File ' + quote(fixture)
       : '& ' + quote(fixture);
     terminal.sendText(program + ' -Scenario ' + scenario + ' -TestId ' + id + ' -TimeoutMs ' + timeout, true);
-    await until(() => hasPrompt(traces.get(terminal)), 'fixture prompt was not captured');
+    await until(() => hasPrompt(traces.get(terminal)), 'fixture prompt was not captured: ' + id);
   }
   async function result(terminal: vscode.Terminal, id: string): Promise<string> {
     await until(() => (traces.get(terminal) ?? '').includes('SMOKE_RESULT:' + id + ':'), 'fixture result was not captured');
@@ -215,12 +215,13 @@ export async function run(): Promise<void> {
       await expectCmd('sequence', 'cmd-consecutive-and-identical', 'yyyy');
       await expectCmd('redraw', 'cmd-deduplicate-redraw', 'y');
       for (const scenario of ['question', 'mcp', 'unknown', 'incomplete', 'history', 'historyMenu']) await expectCmd(scenario, 'cmd-' + scenario + '-manual', 'NONE');
-      const a = await startCmd('question', 'cmd-isolation-armed', 3500);
+      const a = await startCmd('question', 'cmd-isolation-armed', 15000);
       await toggle(a);
       const b = await startCmd('command', 'cmd-isolation-unarmed', 650);
       assert.ok(!closed.has(a), 'The armed CMD terminal must remain open while the unarmed terminal prompts');
       assert.equal(await cmdResult(b, 'cmd-isolation-unarmed'), 'NONE');
-      assert.equal(await cmdResult(a, 'cmd-isolation-armed'), 'NONE');
+      a.sendText('n', false);
+      assert.equal(await cmdResult(a, 'cmd-isolation-armed'), 'n');
       pass('cmd-terminal-isolation');
       const disarmed = await startCmd('command', 'cmd-disarmed', 650);
       await toggle(disarmed);
@@ -229,12 +230,6 @@ export async function run(): Promise<void> {
       pass('cmd-disarmed');
       const executable = await expectCmd('command', 'cmd-executable-normal-exit', 'y', true, 'exe');
       assert.ok(endings.has(executable), 'An executable must return to the launcher and emit its execution end marker');
-      const manualClose = await startCmd('command', 'cmd-manual-close', 5000);
-      await toggle(manualClose);
-      manualClose.dispose();
-      await until(() => closed.has(manualClose), 'manually closed CMD terminal did not emit close');
-      await delay(250);
-      pass('cmd-manual-close-cancels-pending');
       const interrupted = await startCmd('question', 'cmd-interrupted', 5000);
       await toggle(interrupted);
       interrupted.sendText('\x03', false);
@@ -248,6 +243,13 @@ export async function run(): Promise<void> {
       await until(() => closed.has(missing), 'CMD terminal did not close when Codex was missing');
       assert.equal(missing.exitStatus?.code, 9009, 'Missing Codex must preserve the CMD command-not-found exit code');
       pass('cmd-missing-codex');
+      // VS Code 1.93 can restart its PTY host when disposing an active CMD terminal.
+      const manualClose = await startCmd('command', 'cmd-manual-close', 5000);
+      await toggle(manualClose);
+      manualClose.dispose();
+      await until(() => closed.has(manualClose), 'manually closed CMD terminal did not emit close');
+      await delay(250);
+      pass('cmd-manual-close-cancels-pending');
     }
 
     let auditFile: string | undefined;

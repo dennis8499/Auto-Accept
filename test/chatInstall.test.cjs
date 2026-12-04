@@ -1,0 +1,127 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { CLI_SETTING, LAUNCHER, configureChat, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
+const { IDE_VERSION } = require('../out/chatProtocol');
+
+function fixture(t, initial = {}) {
+  const scratch = fs.realpathSync.native(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(scratch, 'auto-accept-settings-'));
+  t.after(() => {
+    if (path.dirname(fs.realpathSync.native(base)) === scratch) fs.rmSync(base, { recursive: true, force: true });
+  });
+  const root = path.join(base, 'extensions');
+  const official = path.join(root, 'openai.chatgpt-' + IDE_VERSION);
+  const bin = path.join(official, 'bin', 'windows-x86_64');
+  const storage = path.join(base, 'profile', 'chat');
+  const build = path.join(base, 'build');
+  const code = path.join(base, 'Code.exe');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(build);
+  for (const name of [LAUNCHER, 'chatInstall.js', 'chatIpc.js', 'chatProtocol.js', 'chatRelay.js']) {
+    fs.writeFileSync(path.join(build, name), 'test resource');
+  }
+  fs.writeFileSync(code, '');
+  fs.writeFileSync(path.join(bin, 'codex.exe'), '');
+  fs.writeFileSync(path.join(official, 'package.json'), JSON.stringify({
+    publisher: 'openai', name: 'chatgpt', version: IDE_VERSION,
+  }));
+  const state = { ...initial };
+  const writes = [];
+  const settings = {
+    readCli: () => state.cli,
+    readSyncExclusions: () => state.sync,
+    writeCli: async cli => { writes.push(['cli', cli]); state.cli = cli; },
+    writeSyncExclusions: async sync => { writes.push(['sync', sync]); state.sync = sync; },
+  };
+  const configure = () => configureChat(settings, storage, build, code, official);
+  return { bin, settings, state, writes, configure, storage, restore: () => restoreChat(settings, storage) };
+}
+
+const windows = { skip: process.platform !== 'win32' };
+test('Chat setup excludes the path from Sync before installing and restores the exact original value', windows, async t => {
+  const f = fixture(t, { cli: null, sync: ['editor.fontSize'] });
+  const installed = await f.configure();
+  assert.deepEqual(f.writes, [
+    ['sync', ['editor.fontSize', CLI_SETTING]], ['cli', installed.launcher],
+  ]);
+  assert.equal(ownedBridge(f.storage, f.state.cli).launcher, installed.launcher);
+  assert.deepEqual(await f.configure(), installed);
+  assert.equal(f.writes.length, 2);
+  f.state.sync.push('terminal.integrated.fontFamily');
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, null);
+  assert.deepEqual(f.state.sync, ['editor.fontSize', 'terminal.integrated.fontFamily']);
+  assert.deepEqual(f.writes.slice(-2), [['cli', null], ['sync', f.state.sync]]);
+});
+
+test('Chat setup preserves user owned paths and Sync exclusions', windows, async t => {
+  const f = fixture(t, { cli: 'C:\\custom\\codex.exe', sync: [CLI_SETTING] });
+  await assert.rejects(f.configure, /chatgpt\.cliExecutable/);
+  assert.deepEqual(f.writes, []);
+  f.state.cli = undefined;
+  await f.configure();
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+  assert.deepEqual(f.state.sync, [CLI_SETTING]);
+  assert.deepEqual(f.writes.map(([key]) => key), ['cli', 'cli']);
+  await f.configure();
+  f.state.cli = 'C:\\another\\codex.exe';
+  assert.equal(await f.restore(), false);
+  assert.equal(f.state.cli, 'C:\\another\\codex.exe');
+});
+
+test('Chat settings rollback a partial setup and serialize concurrent installs', windows, async t => {
+  const f = fixture(t);
+  const originalWrite = f.settings.writeCli;
+  f.settings.writeCli = async value => {
+    await originalWrite(value);
+    if (value) throw Error('simulated settings interruption');
+  };
+  await assert.rejects(f.configure, /simulated settings interruption/);
+  assert.equal(f.state.cli, undefined);
+  assert.equal(f.state.sync, undefined);
+  f.settings.writeCli = originalWrite;
+  const results = await Promise.allSettled([f.configure(), f.configure()]);
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(item => item.status === 'rejected').length, 1);
+  assert.ok(ownedBridge(f.storage, f.state.cli));
+});
+
+test('Chat setup repairs a removed Sync exclusion and still restores the original path', windows, async t => {
+  const f = fixture(t, { cli: null, sync: ['editor.fontSize', CLI_SETTING] });
+  const installed = await f.configure();
+  f.state.sync = ['editor.fontSize', 'editor.lineNumbers'];
+  const repaired = await f.configure();
+  assert.notEqual(repaired.launcher, installed.launcher);
+  assert.equal(f.state.cli, repaired.launcher);
+  assert.deepEqual(f.state.sync, ['editor.fontSize', 'editor.lineNumbers', CLI_SETTING]);
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, null);
+  assert.deepEqual(f.state.sync, ['editor.fontSize', 'editor.lineNumbers']);
+});
+
+test('Chat restore removes its original Sync exclusion after rebuilding a missing launcher', windows, async t => {
+  const f = fixture(t);
+  const installed = await f.configure();
+  fs.unlinkSync(installed.launcher);
+  const repaired = await f.configure();
+  assert.notEqual(repaired.launcher, installed.launcher);
+  assert.deepEqual(f.state.sync, [CLI_SETTING]);
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+  assert.equal(f.state.sync, undefined);
+});
+
+test('Chat launches the verified bundled binary and leaves an unrecognized executable in pass through mode', windows, async t => {
+  const f = fixture(t);
+  const installation = await f.configure();
+  assert.deepEqual(relayBackend(installation, 'C:\\different;' + f.bin), {
+    executable: path.join(f.bin, 'codex.exe'), compatible: true,
+  });
+  assert.deepEqual(relayBackend(installation, 'C:\\different'), {
+    executable: installation.codexPath, compatible: false,
+  });
+});

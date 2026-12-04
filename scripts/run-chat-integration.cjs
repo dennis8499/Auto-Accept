@@ -1,0 +1,361 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawn, execFile } = require('node:child_process');
+const { once } = require('node:events');
+const { createServer } = require('node:net');
+const { setTimeout: delay } = require('node:timers/promises');
+const { promisify } = require('node:util');
+const assert = require('node:assert/strict');
+const { startProvider, writeProviderConfig } = require('../test/fixtures/chat-provider.cjs');
+
+const repo = path.resolve(__dirname, '..');
+const cache = path.join(repo, '.cache');
+const code = process.env.CODEX_AUTO_ACCEPT_VSCODE
+  ?? path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Microsoft VS Code', 'Code.exe');
+const official = process.env.CODEX_AUTO_ACCEPT_CODEX_IDE
+  ?? path.join(os.homedir(), '.vscode', 'extensions', 'openai.chatgpt-26.1123.101703-win32-x64');
+const run = promisify(execFile);
+
+async function until(check, description, timeout = 60000) {
+  const limit = performance.now() + timeout;
+  do {
+    const value = await check();
+    if (value) return value;
+    await delay(60);
+  } while (performance.now() < limit);
+  throw Error(description);
+}
+
+function json(filename) {
+  try { return JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  catch { return undefined; }
+}
+
+async function openInspector(port) {
+  const version = await until(async () => {
+    try { return await (await fetch('http://127.0.0.1:' + port + '/json/version')).json(); }
+    catch { return undefined; }
+  }, 'VS Code inspector did not start');
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await once(socket, 'open');
+  const requests = new Map();
+  let id = 0;
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    const pending = requests.get(message.id);
+    if (!pending) return;
+    requests.delete(message.id);
+    clearTimeout(pending.timeout);
+    if (message.error) pending.reject(Error(message.error.message));
+    else pending.resolve(message.result);
+  });
+  return {
+    close: () => socket.close(),
+    send(method, params, sessionId) {
+      const requestId = ++id;
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          requests.delete(requestId);
+          reject(Error(method + ' did not respond'));
+        }, 5000);
+        requests.set(requestId, { resolve, reject, timeout });
+        socket.send(JSON.stringify({ id: requestId, method, params, sessionId }));
+      });
+    },
+  };
+}
+
+async function inspect(inspector, sessionId, expression) {
+  const outcome = await inspector.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
+  if (outcome.exceptionDetails) throw Error(outcome.exceptionDetails.exception?.description ?? 'Webview evaluation failed');
+  return outcome.result.value;
+}
+
+function sidebar(inspector, sessionId, expression) {
+  return inspect(inspector, sessionId,
+    '(() => {const doc=document.getElementById("active-frame")?.contentDocument;if(!doc?.body)return;'
+    + expression + '})()');
+}
+
+const editorSelector = '[contenteditable="true"],textarea';
+const allowButton = '[...doc.querySelectorAll("button")].find(button=>button.innerText.trim()==="Allow once")';
+
+async function findView(inspector, name, exclude = new Set()) {
+  const getTargets = async () => (await inspector.send('Target.getTargets')).targetInfos;
+  const page = await until(async () => (await getTargets())
+    .find(target => target.type === 'page' && target.title.includes(name)), 'Workbench did not appear: ' + name);
+  const workbench = (await inspector.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId;
+  const sessions = new Map();
+  const view = await until(async () => {
+    const targets = (await getTargets()).filter(target => target.type === 'iframe'
+      && target.url.includes('extensionId=openai.chatgpt') && !exclude.has(target.targetId));
+    for (const target of targets) {
+      try {
+        let session = sessions.get(target.targetId);
+        if (!session) {
+          session = (await inspector.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
+          sessions.set(target.targetId, session);
+        }
+        if (await sidebar(inspector, session, 'return !!doc.querySelector(' + JSON.stringify(editorSelector) + ');')) {
+          return session;
+        }
+      } catch { /* The sidebar can replace its frame while opening a new chat. */ }
+    }
+    return undefined;
+  }, 'Official Codex composer did not appear: ' + name);
+  return { view, workbench, page: page.targetId };
+}
+
+async function sendPrompt(inspector, target, label) {
+  await inspector.send('Target.activateTarget', { targetId: target.page });
+  const prompt = 'chat-smoke-' + label;
+  assert.equal(await sidebar(inspector, target.view,
+    'const editor=doc.querySelector(' + JSON.stringify(editorSelector) + ');'
+    + 'editor.focus();if(editor.tagName==="TEXTAREA")editor.select();else doc.getSelection().selectAllChildren(editor);'
+    + 'doc.execCommand("insertText",false,' + JSON.stringify(prompt) + ');'
+    + 'return (editor.value??editor.textContent).trim();'), prompt);
+  await inspector.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+  }, target.workbench);
+  await inspector.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+  }, target.workbench);
+}
+
+async function findLauncherTree(window, installation) {
+  const script = [
+    '$root = Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + Number(window.pid) + ' AND Name = \'chat-launcher.exe\'"',
+    '$root | ForEach-Object {',
+    '  $relay = Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $_.ProcessId)',
+    '  $child = $relay | ForEach-Object { Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $_.ProcessId) }',
+    '  [pscustomobject]@{ path = $_.ExecutablePath; launcher = $_.ProcessId; relay = @($relay.ProcessId); codex = @($child.ProcessId) }',
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    { windowsHide: true, timeout: 10000 });
+  if (!stdout.trim()) return undefined;
+  const values = JSON.parse(stdout);
+  return [values].flat().find(value => value.path?.toLowerCase() === installation.toLowerCase());
+}
+
+function running(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch { return false; }
+}
+
+function auditRecords(logs) {
+  if (!fs.existsSync(logs)) return [];
+  return fs.readdirSync(logs, { withFileTypes: true }).flatMap(entry => {
+    const filename = path.join(logs, entry.name);
+    if (entry.isDirectory()) return auditRecords(filename);
+    if (!entry.name.endsWith('Codex Auto-Accept.log')) return [];
+    return fs.readFileSync(filename, 'utf8').split('\n').flatMap(line => {
+      const begin = line.indexOf('{');
+      if (begin < 0) return [];
+      const value = JSON.parse(line.slice(begin));
+      return value.event === 'approval.sent' && value.source === 'chat' ? [value] : [];
+    });
+  });
+}
+
+async function main() {
+  assert.equal(process.platform, 'win32');
+  assert.ok(fs.existsSync(code), 'Set CODEX_AUTO_ACCEPT_VSCODE to VS Code Desktop');
+  assert.equal(json(path.join(official, 'package.json'))?.version, '26.1123.101703',
+    'Set CODEX_AUTO_ACCEPT_CODEX_IDE to the supported official extension directory');
+  fs.mkdirSync(cache, { recursive: true });
+  const base = fs.mkdtempSync(path.join(cache, 'chat-integration-'));
+  const data = path.join(base, 'vscode');
+  const exts = path.join(base, 'extensions');
+  const codexState = path.join(base, 'codex');
+  const folder = path.join(base, 'workspace');
+  const workspace = name => path.join(base, name + '.code-workspace');
+  const userSettings = path.join(data, 'User', 'settings.json');
+  fs.mkdirSync(path.dirname(userSettings), { recursive: true });
+  fs.mkdirSync(exts);
+  fs.mkdirSync(folder);
+  for (const name of ['Chat Integration One', 'Chat Integration Two']) {
+    fs.writeFileSync(workspace(name), JSON.stringify({ folders: [{ path: folder }] }));
+  }
+  fs.writeFileSync(userSettings, JSON.stringify({
+    'security.workspace.trust.enabled': false,
+    'workbench.startupEditor': 'none',
+    'workbench.welcomePage.walkthroughs.openOnInstall': false,
+    'telemetry.telemetryLevel': 'off',
+    'chatgpt.localeOverride': 'en',
+    'git.openRepositoryInParentFolders': 'never',
+    'settingsSync.ignoredSettings': ['editor.fontSize'],
+    'extensions.autoUpdate': 'off',
+    'extensions.autoCheckUpdates': false,
+    'update.mode': 'none',
+  }));
+  fs.cpSync(official, path.join(exts, 'openai.chatgpt-26.1123.101703-win32-x64'), { recursive: true });
+  const tested = path.join(exts, 'local-codex.codex-auto-accept-0.2.0');
+  fs.mkdirSync(tested);
+  fs.copyFileSync(path.join(repo, 'package.json'), path.join(tested, 'package.json'));
+  for (const directory of ['out', 'resources']) {
+    fs.cpSync(path.join(repo, directory), path.join(tested, directory), { recursive: true });
+  }
+  const driver = path.join(exts, 'local-test.chat-driver-0.0.1');
+  fs.mkdirSync(driver);
+  fs.copyFileSync(path.join(repo, 'test', 'fixtures', 'chat-driver.cjs'), path.join(driver, 'driver.cjs'));
+  fs.writeFileSync(path.join(driver, 'package.json'), JSON.stringify({
+    name: 'chat-driver', publisher: 'local-test', version: '0.0.1', engines: { vscode: '^1.93.0' },
+    activationEvents: ['onStartupFinished'], main: './driver.cjs',
+  }));
+  const provider = await startProvider();
+  writeProviderConfig(codexState, provider.url);
+  const portServer = createServer();
+  await once(portServer.listen(0, '127.0.0.1'), 'listening');
+  const port = portServer.address().port;
+  await new Promise(resolve => portServer.close(resolve));
+  const standardFlags = [
+    '--user-data-dir=' + data, '--extensions-dir=' + exts, '--shared-data-dir=' + path.join(base, 'shared'),
+    '--disable-gpu', '--disable-updates', '--skip-welcome',
+    '--disable-telemetry', '--disable-crash-reporter', '--new-window',
+    '--proxy-server=' + provider.proxy, '--proxy-bypass-list=127.0.0.1;localhost',
+  ];
+  const env = {
+    ...process.env,
+    CODEX_HOME: codexState,
+    CODEX_AUTO_ACCEPT_CHAT_TEST_ROOT: base,
+    HTTP_PROXY: provider.proxy,
+    HTTPS_PROXY: provider.proxy,
+    ALL_PROXY: provider.proxy,
+    NO_PROXY: '127.0.0.1,localhost',
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CHATGPT_AUTH_TOKEN', 'CODEX_EXEC_SERVER_URL']) delete env[key];
+  const output = fs.openSync(path.join(base, 'vscode.log'), 'a');
+  const launch = (name, inspect = false) => spawn(code, [
+    ...standardFlags, ...(inspect ? ['--remote-debugging-port=' + port, '--remote-debugging-address=127.0.0.1'] : []),
+    workspace(name),
+  ], { env, windowsHide: true, stdio: ['ignore', output, output] });
+  const primary = launch('Chat Integration One', true);
+  let inspector;
+  let first;
+  let callId = 0;
+  function windows() {
+    return fs.readdirSync(base).filter(name => /^window-\d+\.json$/.test(name)).map(name => json(path.join(base, name))).filter(Boolean);
+  }
+  async function perform(window, action) {
+    const prefix = path.join(base, 'window-' + window.pid);
+    const id = ++callId;
+    fs.writeFileSync(prefix + '.tmp', JSON.stringify({ id, action }));
+    fs.renameSync(prefix + '.tmp', prefix + '.request');
+    const result = await until(() => {
+      const reply = json(prefix + '.response');
+      return reply?.id === id ? reply : undefined;
+    }, 'Workbench command did not finish: ' + action);
+    assert.equal(result.error, undefined);
+    return result;
+  }
+  try {
+    console.log('Chat integration evidence:', base);
+    first = await until(() => windows().find(window =>
+      window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
+      'First isolated extension host did not start');
+    const configured = await perform(first, 'configure');
+    assert.ok(configured.cliExecutable?.endsWith('chat-launcher.exe'), 'configure installed the launcher');
+    assert.deepEqual(configured.ignoredSettings, ['editor.fontSize', 'chatgpt.cliExecutable']);
+    console.log('PASS chat-configure-application-setting');
+    inspector = await openInspector(port);
+    async function reloadFirst() {
+      const before = new Set(windows().map(window => window.pid));
+      await perform(first, 'reload');
+      first = await until(() => windows().find(window => !before.has(window.pid)
+        && window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
+      'Configured VS Code window did not reload');
+      await perform(first, 'sidebar');
+      await perform(first, 'newChat');
+      return findView(inspector, 'Chat Integration One');
+    }
+    let view = await reloadFirst();
+    const worked = label => provider.requests.some(item => item.label === label && JSON.stringify(item.output)
+      ?.includes('chat-executed-' + label));
+    const visibleApproval = target => sidebar(inspector, target.view, 'return !!(' + allowButton + ');');
+    const state = (target, label) => inspect(inspector, target.workbench,
+      'document.body.innerText.includes(' + JSON.stringify('Codex Chat Auto-Accept: ' + label) + ')');
+    async function pending(target, label) {
+      await sendPrompt(inspector, target, label);
+      await until(() => visibleApproval(target), 'The native approval prompt did not render: ' + label);
+      assert.equal(worked(label), false);
+    }
+    async function acceptManually(target, label) {
+      assert.equal(await sidebar(inspector, target.view, 'const button=' + allowButton + ';if(!button)return false;'
+        + 'button.click();return true;'), true);
+      await until(() => worked(label), 'Manual approval did not execute: ' + label);
+    }
+    await pending(view, 'one');
+    assert.ok(await state(view, 'OFF'));
+    await perform(first, 'toggle');
+    await until(() => state(view, 'ON'), 'Window could not switch Chat ON');
+    await until(() => worked('one'), 'The enabled Codex Chat window did not approve');
+    console.log('PASS chat-off-to-on-answers-native-pending-approval');
+
+    view = await reloadFirst();
+    await pending(view, 'relaunched');
+    assert.ok(await state(view, 'OFF'));
+    console.log('PASS chat-reload-of-enabled-window-starts-off');
+    await perform(first, 'toggle');
+    await until(() => worked('relaunched'), 'The re-enabled Chat window did not approve');
+
+    const existing = new Set((await inspector.send('Target.getTargets')).targetInfos.map(target => target.targetId));
+    launch('Chat Integration Two');
+    const second = await until(() => windows().find(window =>
+      window.workspace?.toLowerCase() === workspace('Chat Integration Two').toLowerCase()),
+    'Second isolated extension host did not start');
+    await perform(second, 'sidebar');
+    await perform(second, 'newChat');
+    const other = await findView(inspector, 'Chat Integration Two', existing);
+    await pending(other, 'two');
+    assert.ok(await state(other, 'OFF'));
+    await acceptManually(other, 'two');
+    console.log('PASS chat-two-windows-sharing-workspace-keep-separate-approval-state');
+
+    const tree = await until(() => findLauncherTree(first, configured.cliExecutable),
+      'The isolated launcher process was not found');
+    assert.equal(tree.relay.length, 1);
+    assert.equal(tree.codex.length, 1);
+    assert.ok(running(tree.relay[0]) && running(tree.codex[0]));
+    process.kill(tree.launcher);
+    await until(() => ![tree.launcher, ...tree.relay, ...tree.codex].some(running),
+      'The launcher or its App Server survived termination');
+    await until(() => state(view, 'OFF'), 'The window stayed ON after process termination');
+    console.log('PASS chat-killed-launcher-stops-its-relay-and-app-server');
+
+    const restored = await perform(first, 'restore');
+    assert.equal(restored.cliExecutable, undefined);
+    assert.deepEqual(restored.ignoredSettings, ['editor.fontSize']);
+    await perform(second, 'close');
+    await until(async () => !(await inspector.send('Target.getTargets')).targetInfos.some(target =>
+      target.type === 'page' && target.title.includes('Chat Integration Two')), 'Second window did not close');
+    view = await reloadFirst();
+    await pending(view, 'restored');
+    await acceptManually(view, 'restored');
+    const entries = await until(() => {
+      const records = auditRecords(path.join(data, 'logs'));
+      return records.length >= 2 ? records : undefined;
+    }, 'The native Chat audit record was not persisted');
+    assert.equal(entries.length, 2);
+    for (const label of ['one', 'relaunched']) {
+      assert.equal(entries.filter(record => record.kind === 'command'
+        && record.content.includes('chat-executed-' + label)).length, 1);
+    }
+    console.log('PASS chat-restore-and-one-native-audit-entry-per-auto-approval');
+  } finally {
+    inspector?.close();
+    if (first && primary.exitCode === null) {
+      const prefix = path.join(base, 'window-' + first.pid);
+      try { fs.writeFileSync(prefix + '.request', JSON.stringify({ id: ++callId, action: 'quit' })); }
+      catch { /* Fall back to terminating the isolated main process below. */ }
+      await Promise.race([once(primary, 'exit'), delay(4000)]).catch(() => {});
+    }
+    if (primary.exitCode === null) primary.kill();
+    provider.dispose();
+    fs.closeSync(output);
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

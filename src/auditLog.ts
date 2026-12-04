@@ -7,6 +7,10 @@ type AuditEvent = 'extension.started' | 'extension.stopped' | 'autoAccept.enable
   | 'terminal.closed' | 'approval.sent' | 'approval.skipped' | 'watch.error' | 'diagnostic';
 
 export interface AuditDetails {
+  source?: 'chat';
+  threadId?: string;
+  turnId?: string;
+  requestId?: string | number;
   sessionId?: number;
   reason?: string;
   kind?: ApprovalKind;

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { inflateRawSync } = require('node:zlib');
 
 const root = path.resolve(__dirname, '..');
-const bytes = fs.readFileSync(path.join(root, 'codex-auto-accept-0.1.5.vsix'));
+const localManifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const bytes = fs.readFileSync(path.join(root, 'codex-auto-accept-' + localManifest.version + '.vsix'));
 let end = bytes.length - 22;
 while (end >= Math.max(0, bytes.length - 65557) && bytes.readUInt32LE(end) !== 0x06054b50) end--;
 assert.ok(end >= 0, 'ZIP central directory must exist');
@@ -32,21 +33,18 @@ for (let index = 0; index < count; index++) {
 }
 const manifest = JSON.parse(files.get('extension/package.json').toString('utf8'));
 assert.equal(manifest.name, 'codex-auto-accept');
-assert.equal(manifest.version, '0.1.5');
+assert.equal(manifest.version, localManifest.version);
 assert.equal(manifest.publisher, 'local-codex');
 assert.equal(manifest.displayName, 'Codex Auto-Accept');
-assert.deepEqual(manifest.contributes.commands, [
-  {
-    command: 'codexAutoAccept.toggle',
-    title: 'Codex Auto-Accept: 切換目前終端的自動核准'
-  },
-  {
-    command: 'codexAutoAccept.startCmd',
-    title: 'Codex Auto-Accept: 以 CMD 啟動 Codex',
-    enablement: 'isWindows'
-  }
+assert.deepEqual(manifest.contributes.commands, localManifest.contributes.commands);
+assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
+  'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
+  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
 ]);
-for (const name of ['extension', 'codexCommand', 'terminalScreen', 'approvalPrompt', 'autoAcceptSession', 'auditLog']) {
+for (const name of [
+  'extension', 'codexCommand', 'terminalScreen', 'approvalPrompt', 'autoAcceptSession', 'auditLog',
+  'chatExtension', 'chatHost', 'chatInstall', 'chatIpc', 'chatProtocol', 'chatRelay',
+]) {
   assert.ok(files.has('extension/out/' + name + '.js'), 'compiled ' + name);
   assert.ok(files.get('extension/out/' + name + '.js').equals(fs.readFileSync(path.join(root, 'out', name + '.js'))),
     'packaged module matches the local build: ' + name);
@@ -54,6 +52,12 @@ for (const name of ['extension', 'codexCommand', 'terminalScreen', 'approvalProm
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('PowerShell 7'));
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('等待 Codex'));
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('codexAutoAccept.startCmd'));
+assert.ok(files.get('extension/readme.md').toString('utf8').includes('codexAutoAccept.configureChat'));
+if (process.platform === 'win32' && process.arch === 'x64') {
+  const launcher = files.get('extension/out/chat-launcher.exe');
+  assert.ok(launcher?.equals(fs.readFileSync(path.join(root, 'out', 'chat-launcher.exe'))), 'packaged Chat launcher matches the build');
+  assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
+}
 assert.ok(files.has('extension/resources/cmd-launcher.cmd'), 'CMD launcher resource');
 assert.ok(files.get('extension/resources/cmd-launcher.cmd').equals(
   fs.readFileSync(path.join(root, 'resources', 'cmd-launcher.cmd'))), 'packaged CMD launcher matches local resource');
