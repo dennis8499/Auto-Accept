@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import * as path from 'node:path';
-import { asObject, IDE_VERSION, JsonObject } from './chatProtocol';
+import { asObject, chatVersions, JsonObject, LEGACY_IDE_VERSION } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
 export const LAUNCHER = 'chat-launcher.exe';
@@ -15,6 +15,7 @@ export interface ChatInstall {
   codePath: string;
   codexPath: string;
   extensionsRoot: string;
+  ideVersion?: string;
   previousCli: null | undefined;
   addedSyncExclusion: boolean;
   previousSyncUnset: boolean;
@@ -39,6 +40,7 @@ export function readBridge(directory: string): ChatInstall | undefined {
     const value = data[name];
     if (typeof value !== 'string' || !path.isAbsolute(value)) return undefined;
   }
+  if (data.ideVersion !== undefined && typeof data.ideVersion !== 'string') return undefined;
   if (data.previousCli !== null && data.previousCli !== undefined) return undefined;
   if (typeof data.addedSyncExclusion !== 'boolean' || typeof data.previousSyncUnset !== 'boolean') return undefined;
   return data as unknown as ChatInstall;
@@ -74,18 +76,41 @@ export function bundledCodex(extensionDirectory: string): BundledCodex | undefin
   }
 }
 
+function matchesBundle(installation: ChatInstall, bundled: BundledCodex): boolean {
+  return (installation.ideVersion ?? LEGACY_IDE_VERSION) === bundled.version
+    && equalPath(installation.codexPath, bundled.executable)
+    && equalPath(installation.extensionsRoot, bundled.extensionsRoot);
+}
+
+export function bridgeMatches(installation: ChatInstall, bundled: BundledCodex, codePath: string): boolean {
+  return matchesBundle(installation, bundled) && equalPath(installation.codePath, codePath)
+    && BRIDGE_FILES.every(file => existsSync(path.join(path.dirname(installation.launcher), file)));
+}
+
 export function relayBackend(installation: ChatInstall, inheritedPath: string | undefined):
-  { executable: string; compatible: boolean } | undefined {
+  { executable: string; versions?: ReturnType<typeof chatVersions> } | undefined {
   const last = inheritedPath?.split(path.delimiter).pop();
   if (last && path.isAbsolute(last)) {
     const root = path.dirname(path.dirname(last));
     const bundled = bundledCodex(root);
     if (bundled && equalPath(bundled.extensionsRoot, installation.extensionsRoot)
       && equalPath(last, path.dirname(bundled.executable))) {
-      return { executable: bundled.executable, compatible: bundled.version === IDE_VERSION };
+      const versions = matchesBundle(installation, bundled) ? chatVersions(bundled.version) : undefined;
+      return versions ? { executable: bundled.executable, versions } : { executable: bundled.executable };
     }
   }
-  if (existsSync(installation.codexPath)) return { executable: installation.codexPath, compatible: false };
+  if (existsSync(installation.codexPath)) return { executable: installation.codexPath };
+  return undefined;
+}
+
+export function chatSettingsConflict(cli: unknown, owned: ChatInstall | undefined,
+  syncExclusions: readonly string[] | undefined): string | undefined {
+  if (!owned && cli !== undefined && cli !== null) {
+    return '已有自訂 Codex CLI 路徑，請先在 VS Code 使用者設定中檢查 chatgpt.cliExecutable。';
+  }
+  if (syncExclusions?.includes('-' + CLI_SETTING)) {
+    return '目前的 Settings Sync 設定要求同步 Codex CLI 路徑。請檢查 settingsSync.ignoredSettings。';
+  }
   return undefined;
 }
 
@@ -115,18 +140,14 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
   return withSettingsLock(root, async () => {
     const currentCli = settings.readCli();
     const owned = ownedBridge(root, currentCli);
-    if (!owned && currentCli !== undefined && currentCli !== null) {
-      throw new Error('已有自訂 Codex CLI 路徑，請先在 VS Code 使用者設定中檢查 chatgpt.cliExecutable。');
-    }
     const previousSync = settings.readSyncExclusions();
-    if (previousSync?.includes('-' + CLI_SETTING)) {
-      throw new Error('目前的 Settings Sync 設定要求同步 Codex CLI 路徑。');
-    }
-    if (owned && existsSync(owned.launcher) && previousSync?.includes(CLI_SETTING)) return owned;
+    const conflict = chatSettingsConflict(currentCli, owned, previousSync);
+    if (conflict) throw new Error(conflict);
     const bundled = bundledCodex(officialDirectory);
-    if (bundled?.version !== IDE_VERSION || !existsSync(codePath)) {
+    if (!bundled || !chatVersions(bundled.version) || !existsSync(codePath)) {
       throw new Error('請使用支援的 VS Code Desktop 與 Codex 擴充套件版本。');
     }
+    if (owned && previousSync?.includes(CLI_SETTING) && bridgeMatches(owned, bundled, codePath)) return owned;
     const previousCli = owned ? owned.previousCli : currentCli === null ? null : undefined;
     mkdirSync(root, { recursive: true });
     const directory = mkdtempSync(path.join(root, 'v1-'));
@@ -137,6 +158,7 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
       codePath,
       codexPath: bundled.executable,
       extensionsRoot: bundled.extensionsRoot,
+      ideVersion: bundled.version,
       previousCli,
       addedSyncExclusion: needsSyncWrite || owned?.addedSyncExclusion === true,
       previousSyncUnset: needsSyncWrite ? previousSync === undefined : owned?.previousSyncUnset === true,

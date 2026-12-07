@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
-import { APP_SERVER_VERSION, asId, asObject, ChatApproval, ChatApprovals, IDE_VERSION, JsonObject,
+import { asId, asObject, ChatApproval, ChatApprovals, JsonObject,
   localPath, parseObject, RequestId } from './chatProtocol';
 
 const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
@@ -130,14 +130,15 @@ function relay(): void {
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   let watcher: ReturnType<typeof setInterval> | undefined;
   let stopping = false;
-  let compatible = backend.compatible && hasLauncher && Number.isSafeInteger(hostPid) && hostPid > 0
-    && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'codex_vscode' && args.includes('app-server');
+  let versions = hasLauncher && Number.isSafeInteger(hostPid) && hostPid > 0
+    && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'codex_vscode' && args.includes('app-server')
+    ? backend.versions : undefined;
   let initialized = false;
   let initId: RequestId | undefined;
   let defaultLocal = false;
   const approvals = new ChatApprovals(() => defaultLocal);
 
-  const canWrite = () => compatible && initialized && !stopping && alive(launcherPid) && codex.stdin.writable;
+  const canWrite = () => !!versions && initialized && !stopping && alive(launcherPid) && codex.stdin.writable;
   const disconnect = () => {
     clearTimeout(reconnect);
     control?.close();
@@ -157,7 +158,7 @@ function relay(): void {
     killTimer.unref();
   };
   const unsafe = () => {
-    compatible = false;
+    versions = undefined;
     disconnect();
     approvals.stopTracking();
   };
@@ -193,10 +194,10 @@ function relay(): void {
       unsafe();
       return true;
     }
-    if (compatible && message.method === 'initialize' && !initialized) {
+    if (versions && message.method === 'initialize' && !initialized) {
       const client = asObject(asObject(message.params)?.clientInfo);
       const id = asId(message.id);
-      if (id === undefined || client?.version !== IDE_VERSION || client.title !== 'Codex Extension') unsafe();
+      if (id === undefined || client?.version !== versions.ide || client.title !== 'Codex Extension') unsafe();
       else initId = id;
     }
     return approvals.observeClient(message);
@@ -208,10 +209,10 @@ function relay(): void {
       unsafe();
       return true;
     }
-    if (compatible && !initialized && initId !== undefined && message.id === initId && !message.method) {
+    if (versions && !initialized && initId !== undefined && message.id === initId && !message.method) {
       const result = asObject(message.result);
       const userAgent = result?.userAgent;
-      if (typeof userAgent !== 'string' || !userAgent.split(/\s+/, 1)[0].endsWith('/' + APP_SERVER_VERSION)) {
+      if (typeof userAgent !== 'string' || !userAgent.split(/\s+/, 1)[0].endsWith('/' + versions.appServer)) {
         unsafe();
       } else {
         const codexHome = localPath(result?.codexHome);
@@ -221,7 +222,7 @@ function relay(): void {
         connect();
       }
     }
-    if (compatible && initialized) {
+    if (versions && initialized) {
       const approval = approvals.observeServer(message);
       if (approval) control?.consider(approval);
     }

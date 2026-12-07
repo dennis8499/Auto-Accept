@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { AutoAcceptSession } from './autoAcceptSession';
 import { identifyCodexCommand } from './codexCommand';
 import { AuditDetails, AuditLog } from './auditLog';
-import { activateChat } from './chatExtension';
+import { activateChat, ChatControls, ChatStatus } from './chatExtension';
 
 interface WatchedExecution {
   id: number;
@@ -18,6 +18,10 @@ interface CmdLaunch {
   startupTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface MenuItem extends vscode.QuickPickItem {
+  run?: () => void | Thenable<unknown>;
+}
+
 const CMD_STARTUP_TIMEOUT_MS = 15000;
 
 let cleanup: (() => void) | undefined;
@@ -26,7 +30,7 @@ export function activate(context: vscode.ExtensionContext): void {
   cleanup?.();
   const output = vscode.window.createOutputChannel('Codex Auto-Accept', { log: true });
   const audit = new AuditLog(output);
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  const status = vscode.window.createStatusBarItem('codexAutoAccept.status', vscode.StatusBarAlignment.Right, 100);
   const armedTerminals = new Set<vscode.Terminal>();
   const executions = new Map<vscode.Terminal, WatchedExecution>();
   const lastExecutions = new WeakMap<vscode.Terminal, vscode.TerminalShellExecution>();
@@ -34,46 +38,96 @@ export function activate(context: vscode.ExtensionContext): void {
   const notes = new WeakMap<vscode.Terminal, string>();
   const cmdTerminals = new Map<vscode.Terminal, CmdLaunch>();
   const subscriptions: vscode.Disposable[] = [output, status];
+  const available = typeof vscode.window.onDidStartTerminalShellExecution === 'function';
+  let disposed = false;
+  let nextSessionId = 1;
+  let chat: ChatControls | undefined;
+  const unavailableChat: ChatStatus = { label: '不可用', active: false, canRestore: false,
+    detail: 'Codex Chat 自動核准需要 Windows x64 的本機 VS Code 視窗。' };
   try {
-    const chat = activateChat(vscode, context, audit);
+    chat = activateChat(vscode, context, audit, updateStatus);
     if (chat) subscriptions.unshift(chat);
   } catch (error) {
     audit.write('watch.error', undefined, { source: 'chat', reason: String(error) }, 'warn');
+    unavailableChat.detail = 'Codex Chat 初始化失敗。請查看 Codex Auto-Accept 輸出。';
   }
-  let disposed = false;
-  let nextSessionId = 1;
-  const available = typeof vscode.window.onDidStartTerminalShellExecution === 'function';
 
-  function updateStatus(): void {
-    const terminal = vscode.window.activeTerminal;
-    if (!terminal) {
-      status.text = '$(circle-slash) Codex Auto-Accept';
-      status.tooltip = '沒有目前使用中的終端。';
-      status.backgroundColor = undefined;
-      return;
-    }
+  function cliStatus(terminal: vscode.Terminal | undefined): { label: string; detail: string; armed: boolean } {
+    if (!terminal) return { label: '無終端', detail: '沒有目前使用中的終端。', armed: false };
+    if (!available) return { label: '不可用', detail: '此 VS Code 不支援 Terminal Shell Integration API。', armed: false };
     const armed = armedTerminals.has(terminal);
     const watching = executions.has(terminal);
     const cmd = cmdTerminals.has(terminal);
     const waitingForIntegration = !cmd && !terminal.shellIntegration;
-    status.text = !armed ? '$(circle-large-outline) Codex Auto-Accept: OFF'
-      : watching ? '$(zap) Codex Auto-Accept: ON'
-      : '$(clock) Codex Auto-Accept: ' + (waitingForIntegration ? '等待 Shell Integration' : '等待 Codex');
+    const label = !armed ? 'OFF' : watching ? 'ON' : waitingForIntegration ? '等待 Shell Integration' : '等待 Codex';
     const state = notes.get(terminal) ?? (terminal.shellIntegration
       ? '等待可辨識的 Codex 互動指令。'
       : '尚未啟用 Shell Integration，無法讀取提示。');
     const waiting = cmd
-      ? '等待 CMD 啟動器接上 Codex 輸出；若啟動失敗，請重新執行「以 CMD 啟動 Codex」。點擊關閉。'
-      : waitingForIntegration ? '等 Shell Integration 就緒後再執行 codex。點擊關閉。'
-      : '尚未接上 Codex 輸出；請結束目前工作階段，在 Shell Integration 啟用後重新執行 codex。點擊關閉。';
+      ? '等待 CMD 啟動器接上 Codex 輸出；若啟動失敗，請重新執行「以 CMD 啟動 Codex」。'
+      : waitingForIntegration ? '等 Shell Integration 就緒後再執行 codex。'
+      : '尚未接上 Codex 輸出；請結束目前工作階段，在 Shell Integration 啟用後重新執行 codex。';
     const terminalLabel = process.platform === 'win32' && armed && !watching && waitingForIntegration
       ? `終端 #${audit.getTerminalId(terminal)}（${terminal.name}）`
       : '終端：' + terminal.name;
-    status.tooltip = terminalLabel + '\n' + state + '\n' +
-      (armed ? watching ? '正在監看，僅送出單次核准；點擊關閉。'
-        : waiting
-        : '點擊開啟這個終端的單次操作核准。');
+    const detail = terminalLabel + '\n' + state + '\n'
+      + (armed ? watching ? '正在監看，僅送出單次核准。' : waiting : '此終端使用手動核准。');
+    return { label, detail, armed };
+  }
+
+  function chatStatus(): ChatStatus {
+    return chat?.getStatus() ?? unavailableChat;
+  }
+
+  function updateStatus(): void {
+    if (disposed) return;
+    const cli = cliStatus(vscode.window.activeTerminal);
+    const codexChat = chatStatus();
+    const armed = cli.armed || codexChat.active;
+    const cliLabel = cli.label.startsWith('等待') ? '等待' : cli.label;
+    status.text = (armed ? '$(zap) ' : '$(circle-large-outline) ')
+      + `Codex Auto-Accept · CLI ${cliLabel} · Chat ${codexChat.label}`;
+    status.tooltip = `Codex CLI · ${cli.label}\n${cli.detail}\n\nCodex Chat · ${codexChat.label}\n${codexChat.detail}`;
     status.backgroundColor = armed ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+  }
+
+  async function openMenu(): Promise<void> {
+    const terminal = vscode.window.activeTerminal;
+    const cli = cliStatus(terminal);
+    const codexChat = chatStatus();
+    const cliItem: MenuItem = { label: 'Codex CLI', description: cli.label, detail: cli.detail.replace(/\n/g, ' · ') };
+    if (terminal && available) {
+      cliItem.description += cli.armed ? ' · 關閉自動核准' : ' · 開啟自動核准';
+      cliItem.run = () => {
+        if (vscode.window.activeTerminal === terminal && armedTerminals.has(terminal) === cli.armed) toggle();
+        else void vscode.window.showInformationMessage('終端狀態已變更，請重新開啟 Codex Auto-Accept 選單。');
+      };
+    }
+    const chatActions = {
+      extensions: { label: '查看擴充套件', command: 'workbench.extensions.search', args: ['@id:openai.chatgpt'] },
+      configure: { label: codexChat.canRestore ? '修復設定' : '開始設定', command: 'codexAutoAccept.configureChat' },
+      reload: { label: '重新載入視窗', command: 'workbench.action.reloadWindow' },
+      toggle: { label: codexChat.active ? '關閉自動核准' : '開啟自動核准', command: 'codexAutoAccept.toggleChat' },
+    };
+    const chatAction = codexChat.action && chatActions[codexChat.action];
+    const chatItem: MenuItem = { label: 'Codex Chat', description: codexChat.label, detail: codexChat.detail };
+    if (chatAction) {
+      chatItem.description += ' · ' + chatAction.label;
+      chatItem.run = () => {
+        const current = chatStatus();
+        if (current.action === codexChat.action && current.label === codexChat.label && current.detail === codexChat.detail) {
+          const args = 'args' in chatAction ? chatAction.args : [];
+          return vscode.commands.executeCommand(chatAction.command, ...args);
+        }
+        void vscode.window.showInformationMessage('Chat 狀態已變更，請重新開啟 Codex Auto-Accept 選單。');
+      };
+    }
+    const items = [cliItem, chatItem];
+    if (process.platform === 'win32' && available) items.push({ label: '以 CMD 啟動 Codex', run: startCmd });
+    if (codexChat.canRestore) items.push({ label: '還原 Codex Chat 設定',
+      run: () => vscode.commands.executeCommand('codexAutoAccept.restoreChat') });
+    const selection = await vscode.window.showQuickPick(items, { title: 'Codex Auto-Accept' });
+    if (!disposed) await selection?.run?.();
   }
 
   function setNote(terminal: vscode.Terminal, reason: string, log = armedTerminals.has(terminal)): void {
@@ -294,8 +348,10 @@ export function activate(context: vscode.ExtensionContext): void {
     })();
   }
 
-  status.command = 'codexAutoAccept.toggle';
+  status.name = 'Codex Auto-Accept';
+  status.command = 'codexAutoAccept.openMenu';
   status.show();
+  subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.openMenu', openMenu));
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.toggle', toggle));
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.startCmd', startCmd));
   subscriptions.push(vscode.window.onDidChangeActiveTerminal(updateStatus));

@@ -1,9 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { AutoAcceptSession } = require('../out/autoAcceptSession');
+const { CURRENT_IDE_VERSION } = require('../out/chatProtocol');
 const { Clock, approval, frame } = require('./helpers.cjs');
 
 function emitter() {
@@ -66,8 +68,12 @@ function host(t, options = {}) {
   const information = [];
   const invokedCommands = [];
   const created = [];
+  const statusItems = [];
+  const quickPicks = [];
   const commands = new Map();
-  const events = Object.fromEntries(['active', 'close', 'start', 'end', 'integration'].map(name => [name, emitter()]));
+  const events = Object.fromEntries([
+    'active', 'close', 'start', 'end', 'integration', 'extensions', 'configuration', 'workspace', 'trust',
+  ].map(name => [name, emitter()]));
   const status = { show() {}, dispose() {} };
   const a = terminal('A');
   const window = {
@@ -85,7 +91,10 @@ function host(t, options = {}) {
         dispose() { disposed = true; },
       };
     },
-    createStatusBarItem: () => status,
+    createStatusBarItem(id) { statusItems.push(id); return status; },
+    showQuickPick(items, pickerOptions) {
+      return new Promise(choose => { quickPicks.push({ items, pickerOptions, choose }); });
+    },
     showInformationMessage(text, ...actions) {
       return new Promise(choose => {
         information.push({ text, actions, choose });
@@ -114,13 +123,27 @@ function host(t, options = {}) {
   };
   const vscode = {
     window, StatusBarAlignment: { Right: 1 }, ThemeColor: class { constructor(id) { this.id = id; } },
+    env: { uiKind: 1 }, UIKind: { Desktop: 1 }, ConfigurationTarget: { Global: 1 },
     TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 },
-    workspace: { workspaceFolders: options.folders, getWorkspaceFolder: () => options.editorFolder },
+    extensions: {
+      getExtension: id => id === 'openai.chatgpt' ? options.chatSetup?.extension : undefined,
+      onDidChange: events.extensions.event,
+    },
+    workspace: {
+      isTrusted: true, workspaceFolders: options.folders, getWorkspaceFolder: () => options.editorFolder,
+      onDidChangeWorkspaceFolders: events.workspace.event, onDidGrantWorkspaceTrust: events.trust.event,
+      onDidChangeConfiguration: events.configuration.event,
+      getConfiguration: section => ({
+        get: () => undefined,
+        inspect: key => ({ globalValue: options.chatSetup?.settings[`${section}.${key}`] }),
+      }),
+    },
     commands: {
       registerCommand(name, callback) { commands.set(name, callback); return { dispose: () => commands.delete(name) }; },
       async executeCommand(...args) {
         invokedCommands.push(args);
         if (options.commandError) throw options.commandError;
+        return commands.get(args[0])?.(...args.slice(1));
       },
     },
   };
@@ -136,20 +159,35 @@ function host(t, options = {}) {
           constructor(send, report) { super(send, report, clock.scheduler); }
         },
       };
+      if (id === './chatExtension' && options.connectedChat) return {
+        activateChat(api, _context, _audit, change) {
+          let active = false;
+          const toggle = api.commands.registerCommand('codexAutoAccept.toggleChat', () => { active = !active; change(); });
+          return {
+            getStatus: () => ({ label: active ? 'ON' : 'OFF', detail: 'Chat 已連線。', active, canRestore: true, action: 'toggle' }),
+            dispose: () => toggle.dispose(),
+          };
+        },
+      };
       return require(path.resolve(__dirname, '../out', id));
     },
     process: { platform: options.platform ?? 'win32', env: { SystemRoot: 'C:\\Windows' } },
     setTimeout: clock.scheduler.set,
     clearTimeout: clock.scheduler.clear,
   }, { filename: compiled });
-  const context = { subscriptions: [], asAbsolutePath: relative => path.join('C:\\extension space & %LITERAL% ! ^ (中文)', relative) };
+  const context = {
+    subscriptions: [],
+    asAbsolutePath: relative => path.join('C:\\extension space & %LITERAL% ! ^ (中文)', relative),
+    globalStorageUri: options.chatSetup && { scheme: 'vscode-userdata', fsPath: options.chatSetup.storage },
+  };
   exports.activate(context);
   t.after(() => exports.deactivate());
   return {
-    a, clock, lines, logs, channels, warnings, information, invokedCommands, created, events, status, window,
+    a, clock, lines, logs, channels, warnings, information, invokedCommands, created, events, status, window, statusItems, quickPicks,
     records: event => logs.map(log => log.record).filter(record => !event || record.event === event),
     failLogs: () => { throwLogs = true; },
     toggle: () => commands.get('codexAutoAccept.toggle')(),
+    openMenu: () => commands.get(status.command)(),
     startCmd: () => commands.get('codexAutoAccept.startCmd')(),
     start: (value, target = a) => events.start.fire({ terminal: target, execution: value }),
     end: (value, target = a, exitCode = 0) => events.end.fire({ terminal: target, execution: value, exitCode }),
@@ -158,6 +196,97 @@ function host(t, options = {}) {
   };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('One status bar menu switches the current CLI terminal and Chat independently', async t => {
+  const h = host(t, { connectedChat: true });
+  const session = execution();
+  h.start(session);
+  assert.deepEqual(h.statusItems, ['codexAutoAccept.status']);
+  assert.equal(h.status.command, 'codexAutoAccept.openMenu');
+  assert.match(h.status.text, /CLI OFF · Chat OFF$/);
+
+  const openChat = h.openMenu();
+  const chatMenu = h.quickPicks.at(-1);
+  assert.deepEqual(Array.from(chatMenu.items, item => item.label), [
+    'Codex CLI', 'Codex Chat', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
+  ]);
+  chatMenu.choose(chatMenu.items[1]);
+  await openChat;
+  assert.match(h.status.text, /CLI OFF · Chat ON$/);
+  assert.equal(h.records('autoAccept.enabled').length, 0);
+
+  const openCli = h.openMenu();
+  const cliMenu = h.quickPicks.at(-1);
+  cliMenu.choose(cliMenu.items[0]);
+  await openCli;
+  assert.match(h.status.text, /CLI ON · Chat ON$/);
+  assert.deepEqual(h.invokedCommands, [['codexAutoAccept.toggleChat']]);
+  assert.equal(h.records('autoAccept.enabled').length, 1);
+  session.finish();
+});
+
+test('Canceling the status menu or switching terminals before selection leaves both modes OFF', async t => {
+  const h = host(t, { connectedChat: true });
+  const canceled = h.openMenu();
+  h.quickPicks.at(-1).choose(undefined);
+  await canceled;
+  assert.match(h.status.text, /CLI OFF · Chat OFF$/);
+  assert.equal(h.records('autoAccept.enabled').length, 0);
+  assert.deepEqual(h.invokedCommands, []);
+
+  const stale = h.openMenu();
+  const menu = h.quickPicks.at(-1);
+  const b = terminal('B');
+  h.window.activeTerminal = b;
+  h.events.active.fire(b);
+  menu.choose(menu.items[0]);
+  await stale;
+  assert.match(h.status.text, /CLI OFF · Chat OFF$/);
+  assert.match(h.information.at(-1).text, /終端狀態已變更/);
+  assert.equal(h.records('autoAccept.enabled').length, 0);
+  assert.deepEqual(h.invokedCommands, []);
+});
+
+test('The Chat menu updates when the official extension or CLI settings change', {
+  skip: process.platform !== 'win32' || process.arch !== 'x64',
+}, async t => {
+  const scratch = fs.realpathSync.native(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(scratch, 'auto-accept-menu-'));
+  t.after(() => {
+    if (path.dirname(fs.realpathSync.native(base)) === scratch) fs.rmSync(base, { recursive: true, force: true });
+  });
+  const extensionPath = path.join(base, 'openai.chatgpt');
+  const bin = path.join(extensionPath, 'bin', 'windows-x86_64');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'codex.exe'), '');
+  fs.writeFileSync(path.join(extensionPath, 'package.json'), JSON.stringify({
+    publisher: 'openai', name: 'chatgpt', version: CURRENT_IDE_VERSION,
+  }));
+  const chatSetup = { storage: path.join(base, 'storage'), settings: {} };
+  const h = host(t, { chatSetup, folders: [{ uri: { scheme: 'file', fsPath: base } }] });
+  assert.match(h.status.text, /Chat 找不到$/);
+  const missing = h.openMenu();
+  const menu = h.quickPicks.at(-1);
+  assert.match(menu.items[1].description, /找不到.*查看擴充套件/);
+  menu.choose(menu.items[1]);
+  await missing;
+  assert.deepEqual(h.invokedCommands, [['workbench.extensions.search', '@id:openai.chatgpt']]);
+
+  chatSetup.extension = { packageJSON: { version: CURRENT_IDE_VERSION }, extensionPath };
+  h.events.extensions.fire();
+  assert.match(h.status.text, /Chat 未設定$/);
+  assert.ok(h.status.tooltip.includes(CURRENT_IDE_VERSION));
+
+  chatSetup.settings['chatgpt.cliExecutable'] = 'C:\\custom\\codex.exe';
+  h.events.configuration.fire({ affectsConfiguration: key => key === 'chatgpt.cliExecutable' });
+  assert.match(h.status.text, /Chat 設定衝突$/);
+  assert.match(h.status.tooltip, /chatgpt\.cliExecutable/);
+
+  chatSetup.extension.packageJSON.version = '99.0.0';
+  h.events.extensions.fire();
+  assert.match(h.status.text, /Chat 版本不相容$/);
+  assert.match(h.status.tooltip, /99\.0\.0/);
+});
 
 test('CMD command creates a transient Windows terminal with an unexpanded launcher path and defaults OFF', t => {
   const h = host(t);
@@ -171,10 +300,10 @@ test('CMD command creates a transient Windows terminal with an unexpanded launch
     path.join('C:\\extension space & %LITERAL% ! ^ (中文)', 'resources/cmd-launcher.cmd'));
   assert.equal(cmd.creationOptions.cwd, require('node:os').homedir());
   assert.equal(cmd.creationOptions.isTransient, true);
-  assert.match(h.status.text, /: OFF$/);
+  assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
   assert.equal(h.records('autoAccept.enabled').length, 0);
   h.toggle();
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   assert.match(h.status.tooltip, /CMD 啟動器/);
   assert.equal(h.information.length, 0);
 });
@@ -213,7 +342,7 @@ test('CMD startup timeout disables approval while a recognized session cancels i
   stalled.startCmd();
   stalled.toggle();
   stalled.clock.advance(15000);
-  assert.match(stalled.status.text, /: OFF$/);
+  assert.match(stalled.status.tooltip, /^Codex CLI · OFF\n/);
   assert.match(stalled.warnings[0], /CMD 啟動器未能接上/);
   assert.equal(stalled.clock.tasks.size, 0);
   stalled.created[0].exitStatus = { code: 1, reason: 2 };
@@ -252,7 +381,7 @@ test('CMD closes without an end marker cancel pending input and record the proce
   h.events.close.fire(cmd);
   h.clock.advance(20000);
   assert.equal(cmd.sends.length, 0);
-  assert.match(h.status.text, /: OFF$/);
+  assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
   assert.equal(h.clock.tasks.size, 0);
   assert.equal(h.records('session.stopped').at(-1).exitCode, 7);
   assert.equal(h.records('terminal.closed').at(-1).exitCode, 7);
@@ -269,7 +398,7 @@ test('missing Codex and early CMD process failures report actionable errors; use
     h.events.close.fire(cmd);
     h.clock.advance(20000);
     assert.equal(h.clock.tasks.size, 0);
-    assert.match(h.status.text, /: OFF$/);
+    assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
     assert.equal(h.warnings.length, warning ? 1 : 0);
     if (warning) assert.match(h.warnings[0], warning);
   }
@@ -288,27 +417,27 @@ test('deactivation cancels CMD startup timers without reviving auto-approval', t
 
 test('ON requires a watched execution; arming an existing terminal shows restart guidance', async t => {
   const h = host(t);
-  assert.match(h.status.text, /: OFF$/);
+  assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
   h.toggle();
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   assert.match(h.status.tooltip, /重新執行 codex/);
   assert.match(h.lines.at(-1), /等待下一個可監看/);
   const running = execution();
   h.start(running);
-  assert.match(h.status.text, /: ON$/);
+  assert.match(h.status.tooltip, /^Codex CLI · ON\n/);
   running.write(frame(approval()));
   await settle();
   h.clock.advance(120);
   assert.deepEqual(h.a.sends, [['y', false]]);
   h.end(running);
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
 });
 
 test('waiting for shell integration precedes waiting for Codex', t => {
   const h = host(t);
   h.a.shellIntegration = undefined;
   h.toggle();
-  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Shell Integration\n/);
   assert.match(h.status.tooltip, /Shell Integration/);
   h.clock.advance(1000);
   assert.deepEqual(h.a.sends, []);
@@ -317,7 +446,7 @@ test('waiting for shell integration precedes waiting for Codex', t => {
   const count = h.lines.length;
   for (let index = 0; index < 5; index++) h.events.integration.fire({ terminal: h.a });
   assert.equal(h.lines.length, count);
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
 });
 
 test('the Windows profile picker leaves the new terminal OFF until explicitly armed', async t => {
@@ -334,7 +463,7 @@ test('the Windows profile picker leaves the new terminal OFF until explicitly ar
   const replacement = terminal('PowerShell 7');
   h.window.activeTerminal = replacement;
   h.events.active.fire(replacement);
-  assert.match(h.status.text, /: OFF$/);
+  assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
   const running = execution();
   h.start(running, replacement);
   running.write(frame(approval()));
@@ -343,7 +472,7 @@ test('the Windows profile picker leaves the new terminal OFF until explicitly ar
   assert.deepEqual(replacement.sends, []);
 
   h.toggle();
-  assert.match(h.status.text, /: ON$/);
+  assert.match(h.status.tooltip, /^Codex CLI · ON\n/);
   h.clock.advance(120);
   assert.deepEqual(replacement.sends, [['y', false]]);
   assert.deepEqual(h.a.sends, []);
@@ -357,7 +486,7 @@ test('dismissing the recovery notification keeps the terminal waiting', async t 
   h.information[0].choose(undefined);
   await settle();
   assert.deepEqual(h.invokedCommands, []);
-  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Shell Integration\n/);
   assert.deepEqual(h.a.sends, []);
 });
 
@@ -432,7 +561,7 @@ test('a failed profile picker gives terminal dropdown guidance', async t => {
   assert.deepEqual(h.invokedCommands, [['workbench.action.terminal.newWithProfile']]);
   assert.equal(h.warnings.length, 1);
   assert.match(h.warnings[0], /終端下拉選單.*PowerShell 7/);
-  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Shell Integration\n/);
   assert.deepEqual(h.a.sends, []);
 });
 
@@ -440,7 +569,7 @@ test('non-Windows terminals wait for shell integration without the profile picke
   const h = host(t, { platform: 'linux' });
   h.a.shellIntegration = undefined;
   h.toggle();
-  assert.match(h.status.text, /等待 Shell Integration$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Shell Integration\n/);
   assert.match(h.information[0].text, /Shell Integration/);
   assert.deepEqual(h.information[0].actions, []);
 });
@@ -463,7 +592,7 @@ test('duplicate execution starts preserve pending input and never reread or rese
   await settle();
   h.clock.advance(500);
   assert.equal(h.a.sends.length, 1);
-  assert.match(h.status.text, /: ON$/);
+  assert.match(h.status.tooltip, /^Codex CLI · ON\n/);
 });
 
 test('replacement by a non-Codex command cancels stale input and visibly waits', async t => {
@@ -479,7 +608,7 @@ test('replacement by a non-Codex command cancels stale input and visibly waits',
   h.clock.advance(1000);
   assert.equal(h.a.sends.length, 0);
   assert.equal(shellCommand.reads, 0);
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   assert.ok(h.lines.some(line => line.includes('監看已被另一個指令取代')));
   assert.match(h.status.tooltip, /不是可辨識的 Codex/);
   assert.ok(!h.lines.some(line => line.includes('git status')));
@@ -501,7 +630,7 @@ test('a new Codex execution survives stale end events and errors from its predec
   await settle();
   h.clock.advance(120);
   assert.deepEqual(h.a.sends, [['y', false]]);
-  assert.match(h.status.text, /: ON$/);
+  assert.match(h.status.tooltip, /^Codex CLI · ON\n/);
   assert.equal(h.warnings.length, 0);
   assert.equal(h.records('watch.error').length, 0);
   assert.equal(h.records('approval.sent').length, 1);
@@ -520,7 +649,7 @@ test('stream completion cancels pending input even before a shell end event arri
   assert.equal(h.a.sends.length, 0);
   h.end(running);
   assert.equal(h.records('session.stopped').length, 1);
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   assert.match(h.lines.at(-1), /輸出串流已結束/);
 });
 
@@ -536,7 +665,7 @@ test('matching shell end and terminal close events cancel pending approvals', as
     else h.events.close.fire(h.a);
     h.clock.advance(1000);
     assert.equal(h.a.sends.length, 0);
-    assert.match(h.status.text, stop === 'end' ? /等待 Codex$/ : /: OFF$/);
+    assert.match(h.status.tooltip, stop === 'end' ? /^Codex CLI · 等待 Codex\n/ : /^Codex CLI · OFF\n/);
   }
 });
 
@@ -550,10 +679,10 @@ test('synchronous and asynchronous read failures turn OFF and cannot appear ON w
       const running = execution('codex', sync ? new Error('read failed') : undefined);
       h.start(running, target);
       if (!sync) { running.fail(new Error('stream failed')); await settle(); }
-      assert.match(h.status.text, /: OFF$/);
+      assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
       assert.equal(h.warnings.length, 1);
       h.toggle();
-      assert.match(h.status.text, /等待 Codex$/);
+      assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
       h.start(running, target);
       assert.equal(running.reads, 1);
       assert.equal(h.clock.tasks.size, 0);
@@ -573,7 +702,7 @@ test('send failures turn OFF, dispose the failed session and do not retry', asyn
     running.write(frame(approval()));
     await settle();
     h.clock.advance(120);
-    assert.match(h.status.text, /: OFF$/);
+    assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
     assert.equal(h.warnings.length, 1);
     const [failure] = h.records('watch.error');
     assert.equal(failure.kind, 'command');
@@ -585,7 +714,7 @@ test('send failures turn OFF, dispose the failed session and do not retry', asyn
     await settle();
     h.clock.advance(1000);
     assert.equal(h.warnings.length, 1);
-    assert.match(h.status.text, /等待 Codex$/);
+    assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   }
 });
 
@@ -734,7 +863,7 @@ test('log channel failures do not change successful sends or retry failed sends'
     h.clock.advance(1000);
     assert.equal(h.a.sends.length, sendFails ? 0 : 1);
     assert.equal(h.warnings.length, sendFails ? 1 : 0);
-    assert.match(h.status.text, sendFails ? /: OFF$/ : /: ON$/);
+    assert.match(h.status.tooltip, sendFails ? /^Codex CLI · OFF\n/ : /^Codex CLI · ON\n/);
   }
 });
 
@@ -766,12 +895,12 @@ test('terminal switching preserves independent OFF, waiting and ON states', asyn
   const b = terminal('B');
   h.window.activeTerminal = b;
   h.events.active.fire(b);
-  assert.match(h.status.text, /: OFF$/);
+  assert.match(h.status.tooltip, /^Codex CLI · OFF\n/);
   h.toggle();
-  assert.match(h.status.text, /等待 Codex$/);
+  assert.match(h.status.tooltip, /^Codex CLI · 等待 Codex\n/);
   h.window.activeTerminal = h.a;
   h.events.active.fire(h.a);
-  assert.match(h.status.text, /: ON$/);
+  assert.match(h.status.tooltip, /^Codex CLI · ON\n/);
   h.toggle();
   running.write(frame(approval()));
   await settle();

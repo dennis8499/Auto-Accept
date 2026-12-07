@@ -38,7 +38,7 @@ assert.equal(manifest.publisher, 'local-codex');
 assert.equal(manifest.displayName, 'Codex Auto-Accept');
 assert.deepEqual(manifest.contributes.commands, localManifest.contributes.commands);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
-  'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
+  'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
   'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
 ]);
 for (const name of [

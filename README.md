@@ -6,20 +6,24 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.0.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.1.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.0.vsix
+code --install-extension .\codex-auto-accept-0.2.1.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
 
 ## 使用
 
+點擊右下角的 **Codex Auto-Accept**，或從命令選單執行 `codexAutoAccept.openMenu`。同一個選單顯示 **Codex CLI** 與 **Codex Chat** 的狀態和操作。
+
+### 使用 Codex CLI
+
 1. 在 VS Code 的終端執行 `codex`。
-2. 點擊右下角的 **Codex Auto-Accept: OFF**，開啟目前終端的自動核准。
-3. 狀態變為 **ON** 表示已接上 Codex 輸出，支援的操作核准會自動送出單次同意 `y`。若顯示 **等待 Shell Integration** 或 **等待 Codex**，可依下表辨識原因。
-4. 再次點擊即可關閉。切換到其他終端時，開關顯示該終端的狀態。
+2. 開啟 **Codex Auto-Accept** 選單，選取 **Codex CLI** 開啟目前終端的自動核准。
+3. 狀態變為 **ON** 表示已接上 Codex 輸出，支援的操作核准會自動送出單次同意 `y`。出現 **等待** 時，可從選單或工具提示查看原因。
+4. 從同一個選單再次選取 **Codex CLI** 即可關閉。切換到其他終端時，開關顯示該終端的狀態。
 
 也可以從命令選單執行 **Codex Auto-Accept: 切換目前終端的自動核准**，命令 ID 為 `codexAutoAccept.toggle`。
 
@@ -34,9 +38,9 @@ code --install-extension .\codex-auto-accept-0.2.0.vsix
 
 ### 使用 CMD（Windows）
 
-1. 在命令選單執行 **Codex Auto-Accept: 以 CMD 啟動 Codex**（`codexAutoAccept.startCmd`）。
+1. 在狀態列選單選取 **以 CMD 啟動 Codex**，或執行 `codexAutoAccept.startCmd`。
 2. 擴充套件開啟專用 CMD 終端，直接執行 PATH 中的 `codex`，不另外詢問啟動參數。
-3. 點擊右下角的 **Codex Auto-Accept: OFF** 開啟自動核准；這個終端同樣預設 OFF。
+3. 從狀態列選單選取 **Codex CLI** 開啟自動核准。這個終端同樣預設 OFF。
 
 工作目錄優先使用目前編輯檔案所屬的工作區，其次為第一個工作區；沒有工作區時使用使用者目錄。專用終端在 Codex 結束時一併關閉，重新載入 VS Code 後不會復原。
 
@@ -46,12 +50,19 @@ code --install-extension .\codex-auto-accept-0.2.0.vsix
 
 ### 使用官方 Codex Chat（Windows x64）
 
-Chat 功能使用官方擴充 `openai.chatgpt` 內附的 Codex。這版對應擴充 `26.1123.101703` 和內附 App Server `0.173.0-alpha.4.1`，以 VS Code `1.149.0` 為驗收環境。
+Chat 功能使用目前 VS Code 視窗內的官方擴充套件 `openai.chatgpt` 及其內附 Codex。驗收環境為 Windows x64 的 VS Code `1.149.0`。
 
-1. 開啟受信任的本機資料夾。在命令選單執行 **Codex Auto-Accept: 設定 Codex Chat 自動核准**（`codexAutoAccept.configureChat`），再重新載入 VS Code。
-2. 開啟官方 Codex 側邊欄，點擊 **Codex Chat Auto-Accept: OFF**，或執行 `codexAutoAccept.toggleChat`。ON 表示目前視窗所開工作區的本機對話可自動送出單次同意。
-3. 再次點擊可關閉。視窗重新載入、轉接器斷線或工作區變動時回到 OFF。
-4. 要復原啟動方式，在命令選單執行 **Codex Auto-Accept: 還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
+| 官方擴充套件 | 內附 App Server |
+| --- | --- |
+| `26.1201.41126` | `0.174.0-alpha.17` |
+| `26.1123.101703` | `0.173.0-alpha.4.1` |
+
+1. 開啟受信任的本機資料夾。從狀態列選單選取 **Codex Chat · 未設定**（或 **需修復**），再重新載入 VS Code。也可執行 `codexAutoAccept.configureChat`。
+2. 開啟官方 Codex 側邊欄。從狀態列選單選取 **Codex Chat · OFF**，或執行 `codexAutoAccept.toggleChat`。ON 表示目前視窗所開工作區的本機對話可自動送出單次同意。
+3. 從同一個選單再次選取 **Codex Chat** 即可關閉。視窗重新載入、轉接器斷線或工作區變動時會關閉自動核准。
+4. 要復原啟動方式，從狀態列選單選取 **還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
+
+**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**版本不相容**會顯示偵測到的版本。更新到支援版本後，選單如顯示 **需修復**，請選取該項更新轉接器。
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 
@@ -113,7 +124,7 @@ npm run verify:package
 
 `npm test` 使用 Node 內建測試器。按 F5 可以啟動擴充套件開發宿主；`npm run watch` 可持續編譯。
 
-Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。若安裝位置不同，可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定 VS Code 執行檔與官方擴充目錄。
+Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。預設使用 `26.1201.41126`。可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定 VS Code 執行檔和支援的官方擴充目錄。
 
 Windows 的 CMD 與 PowerShell 終端整合測試使用獨立 VS Code 使用者資料與擴充套件目錄，不變更日常使用的設定：
 

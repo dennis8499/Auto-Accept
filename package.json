@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -21,6 +21,10 @@
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "codexAutoAccept.openMenu",
+        "title": "Codex Auto-Accept: 開啟控制選單"
+      },
       {
         "command": "codexAutoAccept.toggle",
         "title": "Codex Auto-Accept: 切換目前終端的自動核准"
@@ -54,7 +58,7 @@
     "test": "npm run compile && node --test test/*.test.cjs",
     "test:integration": "npm run compile && node scripts/run-integration.cjs",
     "test:chat-integration": "npm run compile && node scripts/run-chat-integration.cjs",
-    "package": "vsce package --no-dependencies --allow-missing-repository --out codex-auto-accept-0.2.0.vsix",
+    "package": "vsce package --no-dependencies --allow-missing-repository",
     "verify:package": "node scripts/verify-package.cjs"
   },
   "devDependencies": {

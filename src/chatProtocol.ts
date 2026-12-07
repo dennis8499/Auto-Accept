@@ -1,8 +1,18 @@
 import { win32 } from 'node:path';
 import type { ApprovalKind } from './approvalPrompt';
 
-export const IDE_VERSION = '26.1123.101703';
-export const APP_SERVER_VERSION = '0.173.0-alpha.4.1';
+export const LEGACY_IDE_VERSION = '26.1123.101703';
+export const CURRENT_IDE_VERSION = '26.1201.41126';
+const APP_SERVER_VERSIONS = new Map([
+  [LEGACY_IDE_VERSION, '0.173.0-alpha.4.1'],
+  [CURRENT_IDE_VERSION, '0.174.0-alpha.17'],
+]);
+
+export function chatVersions(ide: unknown): { ide: string; appServer: string } | undefined {
+  if (typeof ide !== 'string') return undefined;
+  const appServer = APP_SERVER_VERSIONS.get(ide);
+  return appServer ? { ide, appServer } : undefined;
+}
 
 export type JsonObject = Record<string, unknown>;
 export type RequestId = string | number;

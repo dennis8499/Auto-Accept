@@ -8,13 +8,15 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const assert = require('node:assert/strict');
 const { startProvider, writeProviderConfig } = require('../test/fixtures/chat-provider.cjs');
+const { chatVersions, CURRENT_IDE_VERSION } = require('../out/chatProtocol');
+const { version: autoAcceptVersion } = require('../package.json');
 
 const repo = path.resolve(__dirname, '..');
 const cache = path.join(repo, '.cache');
 const code = process.env.CODEX_AUTO_ACCEPT_VSCODE
   ?? path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Microsoft VS Code', 'Code.exe');
 const official = process.env.CODEX_AUTO_ACCEPT_CODEX_IDE
-  ?? path.join(os.homedir(), '.vscode', 'extensions', 'openai.chatgpt-26.1123.101703-win32-x64');
+  ?? path.join(os.homedir(), '.vscode', 'extensions', `openai.chatgpt-${CURRENT_IDE_VERSION}-win32-x64`);
 const run = promisify(execFile);
 
 async function until(check, description, timeout = 60000) {
@@ -80,6 +82,25 @@ function sidebar(inspector, sessionId, expression) {
 
 const editorSelector = '[contenteditable="true"],textarea';
 const allowButton = '[...doc.querySelectorAll("button")].find(button=>button.innerText.trim()==="Allow once")';
+const statusItems = '[...document.querySelectorAll(".statusbar-item")].filter(item=>item.innerText.includes("Auto-Accept"))';
+
+async function enableChatFromStatusMenu(inspector, target) {
+  assert.equal(await inspect(inspector, target.workbench, `(${statusItems}).length`), 1);
+  assert.equal(await inspect(inspector, target.workbench, `(() => {
+    const item = (${statusItems})[0]?.querySelector('.statusbar-item-label');
+    if (!item) return false;
+    item.click();
+    return true;
+  })()`), true);
+  await until(() => inspect(inspector, target.workbench, `(() => {
+    const rows = [...document.querySelectorAll('.quick-input-widget .monaco-list-row')];
+    const cli = rows.find(row => row.innerText.includes('Codex CLI'));
+    const chat = rows.find(row => row.innerText.includes('Codex Chat') && row.innerText.includes('OFF'));
+    if (!cli || !chat) return false;
+    chat.click();
+    return true;
+  })()`), 'Status menu did not show both CLI and Chat controls');
+}
 
 async function findView(inspector, name, exclude = new Set()) {
   const getTargets = async () => (await inspector.send('Target.getTargets')).targetInfos;
@@ -115,28 +136,36 @@ async function sendPrompt(inspector, target, label) {
     + 'editor.focus();if(editor.tagName==="TEXTAREA")editor.select();else doc.getSelection().selectAllChildren(editor);'
     + 'doc.execCommand("insertText",false,' + JSON.stringify(prompt) + ');'
     + 'return (editor.value??editor.textContent).trim();'), prompt);
-  await inspector.send('Input.dispatchKeyEvent', {
-    type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
-  }, target.workbench);
-  await inspector.send('Input.dispatchKeyEvent', {
-    type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
-  }, target.workbench);
+  // The editor can render before the window has loaded its local Codex configuration.
+  await until(() => sidebar(inspector, target.view, `
+    const send = doc.querySelector('button[aria-label="Send"]:not(:disabled):not([aria-disabled="true"])');
+    if (!send) return false;
+    send.click();
+    return true;
+  `), 'The Codex composer did not become ready to submit: ' + label);
 }
 
 async function findLauncherTree(window, installation) {
   const script = [
     '$root = Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + Number(window.pid) + ' AND Name = \'chat-launcher.exe\'"',
     '$root | ForEach-Object {',
-    '  $relay = Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $_.ProcessId)',
-    '  $child = $relay | ForEach-Object { Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $_.ProcessId) }',
-    '  [pscustomobject]@{ path = $_.ExecutablePath; launcher = $_.ProcessId; relay = @($relay.ProcessId); codex = @($child.ProcessId) }',
+    '  $launcher = $_',
+    '  $relay = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $launcher.ProcessId) |',
+    "    Where-Object { $_.CreationDate -ge $launcher.CreationDate -and $_.CommandLine -match 'chatRelay\\.js(?:\"|\\s|$)' })",
+    '  $child = $relay | ForEach-Object {',
+    '    $parent = $_',
+    '    Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $parent.ProcessId + " AND Name = \'codex.exe\'") |',
+    "      Where-Object { $_.CreationDate -ge $parent.CreationDate -and $_.CommandLine -match '\\bapp-server\\b' }",
+    '  }',
+    '  [pscustomobject]@{ path = $launcher.ExecutablePath; launcher = $launcher.ProcessId; relay = @($relay.ProcessId); codex = @($child.ProcessId) }',
     '} | ConvertTo-Json -Compress',
   ].join('\n');
   const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
     { windowsHide: true, timeout: 10000 });
   if (!stdout.trim()) return undefined;
   const values = JSON.parse(stdout);
-  return [values].flat().find(value => value.path?.toLowerCase() === installation.toLowerCase());
+  return [values].flat().find(value => value.path?.toLowerCase() === installation.toLowerCase()
+    && value.relay.length > 0 && value.codex.length > 0);
 }
 
 function running(pid) {
@@ -162,7 +191,8 @@ function auditRecords(logs) {
 async function main() {
   assert.equal(process.platform, 'win32');
   assert.ok(fs.existsSync(code), 'Set CODEX_AUTO_ACCEPT_VSCODE to VS Code Desktop');
-  assert.equal(json(path.join(official, 'package.json'))?.version, '26.1123.101703',
+  const manifest = json(path.join(official, 'package.json'));
+  assert.ok(manifest?.publisher === 'openai' && manifest.name === 'chatgpt' && chatVersions(manifest.version),
     'Set CODEX_AUTO_ACCEPT_CODEX_IDE to the supported official extension directory');
   fs.mkdirSync(cache, { recursive: true });
   const base = fs.mkdtempSync(path.join(cache, 'chat-integration-'));
@@ -190,8 +220,8 @@ async function main() {
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
   }));
-  fs.cpSync(official, path.join(exts, 'openai.chatgpt-26.1123.101703-win32-x64'), { recursive: true });
-  const tested = path.join(exts, 'local-codex.codex-auto-accept-0.2.0');
+  fs.cpSync(official, path.join(exts, `openai.chatgpt-${manifest.version}-win32-x64`), { recursive: true });
+  const tested = path.join(exts, 'local-codex.codex-auto-accept-' + autoAcceptVersion);
   fs.mkdirSync(tested);
   fs.copyFileSync(path.join(repo, 'package.json'), path.join(tested, 'package.json'));
   for (const directory of ['out', 'resources']) {
@@ -252,7 +282,7 @@ async function main() {
     return result;
   }
   try {
-    console.log('Chat integration evidence:', base);
+    console.log('Chat integration evidence for ' + manifest.version + ':', base);
     first = await until(() => windows().find(window =>
       window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
       'First isolated extension host did not start');
@@ -276,7 +306,7 @@ async function main() {
       ?.includes('chat-executed-' + label));
     const visibleApproval = target => sidebar(inspector, target.view, 'return !!(' + allowButton + ');');
     const state = (target, label) => inspect(inspector, target.workbench,
-      'document.body.innerText.includes(' + JSON.stringify('Codex Chat Auto-Accept: ' + label) + ')');
+      `(${statusItems})[0]?.innerText.includes(${JSON.stringify('Chat ' + label)})`);
     async function pending(target, label) {
       await sendPrompt(inspector, target, label);
       await until(() => visibleApproval(target), 'The native approval prompt did not render: ' + label);
@@ -289,8 +319,9 @@ async function main() {
     }
     await pending(view, 'one');
     assert.ok(await state(view, 'OFF'));
-    await perform(first, 'toggle');
+    await enableChatFromStatusMenu(inspector, view);
     await until(() => state(view, 'ON'), 'Window could not switch Chat ON');
+    assert.ok(await inspect(inspector, view.workbench, `(${statusItems})[0]?.innerText.includes('CLI 無終端')`));
     await until(() => worked('one'), 'The enabled Codex Chat window did not approve');
     console.log('PASS chat-off-to-on-answers-native-pending-approval');
 
@@ -309,8 +340,8 @@ async function main() {
     await perform(second, 'sidebar');
     await perform(second, 'newChat');
     const other = await findView(inspector, 'Chat Integration Two', existing);
+    await until(() => state(other, 'OFF'), 'The second window did not connect with Chat OFF');
     await pending(other, 'two');
-    assert.ok(await state(other, 'OFF'));
     await acceptManually(other, 'two');
     console.log('PASS chat-two-windows-sharing-workspace-keep-separate-approval-state');
 
@@ -322,7 +353,8 @@ async function main() {
     process.kill(tree.launcher);
     await until(() => ![tree.launcher, ...tree.relay, ...tree.codex].some(running),
       'The launcher or its App Server survived termination');
-    await until(() => state(view, 'OFF'), 'The window stayed ON after process termination');
+    await until(async () => await state(view, '等連線') || await state(view, 'OFF'),
+      'The window stayed ON after process termination');
     console.log('PASS chat-killed-launcher-stops-its-relay-and-app-server');
 
     const restored = await perform(first, 'restore');

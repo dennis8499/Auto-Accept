@@ -4,30 +4,34 @@ const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { CLI_SETTING, LAUNCHER, configureChat, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
-const { IDE_VERSION } = require('../out/chatProtocol');
+const { CURRENT_IDE_VERSION, LEGACY_IDE_VERSION } = require('../out/chatProtocol');
 
-function fixture(t, initial = {}) {
+function fixture(t, initial = {}, version = CURRENT_IDE_VERSION) {
   const scratch = fs.realpathSync.native(os.tmpdir());
   const base = fs.mkdtempSync(path.join(scratch, 'auto-accept-settings-'));
   t.after(() => {
     if (path.dirname(fs.realpathSync.native(base)) === scratch) fs.rmSync(base, { recursive: true, force: true });
   });
   const root = path.join(base, 'extensions');
-  const official = path.join(root, 'openai.chatgpt-' + IDE_VERSION);
-  const bin = path.join(official, 'bin', 'windows-x86_64');
+  function addBundle(ideVersion) {
+    const directory = path.join(root, 'openai.chatgpt-' + ideVersion);
+    const bin = path.join(directory, 'bin', 'windows-x86_64');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'codex.exe'), '');
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+      publisher: 'openai', name: 'chatgpt', version: ideVersion,
+    }));
+    return { directory, bin, executable: path.join(bin, 'codex.exe') };
+  }
+  const official = addBundle(version);
   const storage = path.join(base, 'profile', 'chat');
   const build = path.join(base, 'build');
   const code = path.join(base, 'Code.exe');
-  fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(build);
   for (const name of [LAUNCHER, 'chatInstall.js', 'chatIpc.js', 'chatProtocol.js', 'chatRelay.js']) {
     fs.writeFileSync(path.join(build, name), 'test resource');
   }
   fs.writeFileSync(code, '');
-  fs.writeFileSync(path.join(bin, 'codex.exe'), '');
-  fs.writeFileSync(path.join(official, 'package.json'), JSON.stringify({
-    publisher: 'openai', name: 'chatgpt', version: IDE_VERSION,
-  }));
   const state = { ...initial };
   const writes = [];
   const settings = {
@@ -36,8 +40,8 @@ function fixture(t, initial = {}) {
     writeCli: async cli => { writes.push(['cli', cli]); state.cli = cli; },
     writeSyncExclusions: async sync => { writes.push(['sync', sync]); state.sync = sync; },
   };
-  const configure = () => configureChat(settings, storage, build, code, official);
-  return { bin, settings, state, writes, configure, storage, restore: () => restoreChat(settings, storage) };
+  const configure = (directory = official.directory) => configureChat(settings, storage, build, code, directory);
+  return { official, addBundle, settings, state, writes, configure, storage, restore: () => restoreChat(settings, storage) };
 }
 
 const windows = { skip: process.platform !== 'win32' };
@@ -118,10 +122,41 @@ test('Chat restore removes its original Sync exclusion after rebuilding a missin
 test('Chat launches the verified bundled binary and leaves an unrecognized executable in pass through mode', windows, async t => {
   const f = fixture(t);
   const installation = await f.configure();
-  assert.deepEqual(relayBackend(installation, 'C:\\different;' + f.bin), {
-    executable: path.join(f.bin, 'codex.exe'), compatible: true,
+  assert.deepEqual(relayBackend(installation, 'C:\\different;' + f.official.bin), {
+    executable: f.official.executable, versions: { ide: CURRENT_IDE_VERSION, appServer: '0.174.0-alpha.17' },
   });
   assert.deepEqual(relayBackend(installation, 'C:\\different'), {
-    executable: installation.codexPath, compatible: false,
+    executable: installation.codexPath,
   });
+  const future = f.addBundle('99.0.0');
+  assert.deepEqual(relayBackend(installation, future.bin), { executable: future.executable });
+  await assert.rejects(() => f.configure(future.directory), /支援的 VS Code/);
+  assert.equal(f.state.cli, installation.launcher);
+  assert.equal(f.writes.length, 2);
+});
+
+test('Chat repairs a legacy bridge for the upgraded Codex and restores the original settings', windows, async t => {
+  const f = fixture(t, { cli: null, sync: ['editor.fontSize'] }, LEGACY_IDE_VERSION);
+  const original = await f.configure();
+  const manifest = path.join(path.dirname(original.launcher), 'bridge.json');
+  const { ideVersion, ...legacy } = original;
+  assert.equal(ideVersion, LEGACY_IDE_VERSION);
+  fs.writeFileSync(manifest, JSON.stringify(legacy));
+
+  assert.equal((await f.configure()).launcher, original.launcher);
+  assert.deepEqual(relayBackend(ownedBridge(f.storage, f.state.cli), f.official.bin), {
+    executable: f.official.executable, versions: { ide: LEGACY_IDE_VERSION, appServer: '0.173.0-alpha.4.1' },
+  });
+
+  const updated = f.addBundle(CURRENT_IDE_VERSION);
+  assert.deepEqual(relayBackend(ownedBridge(f.storage, f.state.cli), updated.bin), { executable: updated.executable });
+  const repaired = await f.configure(updated.directory);
+  assert.notEqual(repaired.launcher, original.launcher);
+  assert.equal(repaired.codexPath, updated.executable);
+  assert.equal(repaired.ideVersion, CURRENT_IDE_VERSION);
+  assert.equal(f.state.cli, repaired.launcher);
+  assert.deepEqual(f.state.sync, ['editor.fontSize', CLI_SETTING]);
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, null);
+  assert.deepEqual(f.state.sync, ['editor.fontSize']);
 });
