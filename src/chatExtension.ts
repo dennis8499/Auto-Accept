@@ -6,6 +6,8 @@ import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, chatSettingsCon
   configureChat, ownedBridge, restoreChat } from './chatInstall';
 import { chatVersions, localPath } from './chatProtocol';
 
+const MCP_TOOLS_SETTING = 'chat.allowedMcpTools';
+
 export interface ChatStatus {
   label: string;
   detail: string;
@@ -58,6 +60,11 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     const roots = vscode.workspace.workspaceFolders?.filter(folder => folder.uri.scheme === 'file')
       .map(folder => folder.uri.fsPath) ?? [];
     return workspaceContains(roots, cwd);
+  }
+
+  function allowsMcpTool(tool: string): boolean {
+    const configured = vscode.workspace.getConfiguration('codexAutoAccept').inspect<unknown>(MCP_TOOLS_SETTING)?.globalValue;
+    return Array.isArray(configured) && configured.includes(tool);
   }
 
   function inspectSetup(): ChatSetup {
@@ -127,7 +134,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
             connectionError = '本機轉接器連線失敗。請重新載入 VS Code 或還原 Codex Chat 設定。';
             audit.write('watch.error', undefined, { source: 'chat', reason: connectionError }, 'warn');
             onChange();
-          });
+          }, allowsMcpTool);
       }
     }
     onChange();
@@ -182,6 +189,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     vscode.workspace.onDidChangeWorkspaceFolders(() => { host?.disarm(); refresh(); }),
     vscode.workspace.onDidGrantWorkspaceTrust(refresh),
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('codexAutoAccept.' + MCP_TOOLS_SETTING)) host?.disarm();
       if (event.affectsConfiguration(CLI_SETTING) || event.affectsConfiguration('settingsSync.ignoredSettings')
         || event.affectsConfiguration('chatgpt.runCodexInWindowsSubsystemForLinux')) refresh();
     }),

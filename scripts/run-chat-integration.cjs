@@ -216,6 +216,7 @@ async function main() {
     'chatgpt.localeOverride': 'en',
     'git.openRepositoryInParentFolders': 'never',
     'settingsSync.ignoredSettings': ['editor.fontSize'],
+    'codexAutoAccept.chat.allowedMcpTools': ['binding/binlog_evaluations'],
     'extensions.autoUpdate': 'off',
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
@@ -235,7 +236,7 @@ async function main() {
     activationEvents: ['onStartupFinished'], main: './driver.cjs',
   }));
   const provider = await startProvider();
-  writeProviderConfig(codexState, provider.url);
+  writeProviderConfig(codexState, provider.url, { mcp: true });
   const portServer = createServer();
   await once(portServer.listen(0, '127.0.0.1'), 'listening');
   const port = portServer.address().port;
@@ -325,6 +326,10 @@ async function main() {
     await until(() => worked('one'), 'The enabled Codex Chat window did not approve');
     console.log('PASS chat-off-to-on-answers-native-pending-approval');
 
+    await sendPrompt(inspector, view, 'mcp');
+    await until(() => worked('mcp'), 'The enabled Chat window did not allow the listed MCP tool');
+    console.log('PASS chat-approves-listed-mcp-tool-once');
+
     view = await reloadFirst();
     await pending(view, 'relaunched');
     assert.ok(await state(view, 'OFF'));
@@ -368,13 +373,16 @@ async function main() {
     await acceptManually(view, 'restored');
     const entries = await until(() => {
       const records = auditRecords(path.join(data, 'logs'));
-      return records.length >= 2 ? records : undefined;
+      return records.length >= 3 ? records : undefined;
     }, 'The native Chat audit record was not persisted');
-    assert.equal(entries.length, 2);
+    assert.equal(entries.length, 3);
     for (const label of ['one', 'relaunched']) {
       assert.equal(entries.filter(record => record.kind === 'command'
         && record.content.includes('chat-executed-' + label)).length, 1);
     }
+    const mcp = entries.filter(record => record.kind === 'mcp');
+    assert.equal(mcp.length, 1);
+    assert.deepEqual(JSON.parse(mcp[0].content), { server: 'binding', tool: 'binlog_evaluations' });
     console.log('PASS chat-restore-and-one-native-audit-entry-per-auto-approval');
   } finally {
     inspector?.close();

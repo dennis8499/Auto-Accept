@@ -92,7 +92,9 @@ export class RelayApprovals {
     if (Buffer.byteLength(JSON.stringify(audit)) > MAX_FRAME_BYTES) return;
     const ticket = this.nextTicket++;
     this.waiting.set(ticket, { approval, audit });
-    this.send({ type: 'permit', generation: this.generation, ticket, cwd: approval.cwd });
+    // Older hosts ignore MCP permits instead of granting them as ordinary permits.
+    this.send({ type: kind === 'mcp' ? 'mcpPermit' : 'permit', generation: this.generation, ticket,
+      cwd: approval.cwd, mcpTool: approval.mcpTool });
   }
 
   close(): void {

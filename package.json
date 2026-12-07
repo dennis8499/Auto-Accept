@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.1",
+  "version": "0.2.3",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -20,6 +20,21 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Codex Auto-Accept",
+      "properties": {
+        "codexAutoAccept.chat.allowedMcpTools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+          },
+          "default": [],
+          "scope": "machine",
+          "description": "在 Codex Chat 自動核准開啟時，可自動接受單次 Allow 的 MCP 工具，格式為伺服器/工具。"
+        }
+      }
+    },
     "commands": [
       {
         "command": "codexAutoAccept.openMenu",

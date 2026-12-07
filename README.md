@@ -6,10 +6,10 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.1.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.3.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.1.vsix
+code --install-extension .\codex-auto-accept-0.2.3.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -66,7 +66,9 @@ Chat 功能使用目前 VS Code 視窗內的官方擴充套件 `openai.chatgpt` 
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 
-Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端與 WSL 對話走官方的核准流程。官方版本更新後，若相容性未確認，請依側邊欄提示手動核准。
+Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP 資料填寫表單、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端與 WSL 對話走官方的核准流程。官方版本更新後，若相容性未確認，請依側邊欄提示手動核准。
+
+在這台電腦的 VS Code 使用者設定中，用 `codexAutoAccept.chat.allowedMcpTools` 指定可自動核准的 MCP 工具，格式為 `伺服器/工具`，例如 `["binding/binlog_evaluations"]`。清單預設為空。**Chat ON** 時會對清單內可辨識的工具核准送出單次 **Allow**。變更清單後，從狀態列重新開啟 Chat 自動核准即可套用。
 
 ## 接受的提示
 
@@ -96,7 +98,7 @@ Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及
 
 `approval.sent` 表示已送出單次核准輸入，包含 `kind` 與 `content`，不代表操作已成功執行。`content` 保留確認當下可見的核准標題、理由、指令、檔案差異或其他操作內容，排除核准選單及歷史畫面；換行、引號及控制字元以 JSON 跳脫保存。內容不自動摘要或遮罩，CLI 省略或畫面未顯示的資訊不補推。
 
-Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。
+Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。MCP 工具核准記錄 `kind: "mcp"`，`content` 包含伺服器及工具名稱。
 
 日誌檔案由 VS Code 保存及清理。可在命令選單執行 **Developer: Open Logs Folder**，於目前或過去工作階段的 `window*/exthost` 下尋找 `Codex Auto-Accept.log`（檔名前可能有編號）。重新開啟 VS Code 後，Output 顯示新的工作階段；舊紀錄從日誌資料夾查看，保存期限依 VS Code 原生清理規則。同一提示重繪不會重複記錄核准或相同診斷；一般重繪途中短暫不完整的畫面會等穩定後才記錄。
 

@@ -1,6 +1,6 @@
 import { ScreenSnapshot } from './terminalScreen';
 
-export type ApprovalKind = 'command' | 'edit' | 'network' | 'input' | 'permissions';
+export type ApprovalKind = 'command' | 'edit' | 'network' | 'input' | 'permissions' | 'mcp';
 export interface ApprovalPrompt { kind: ApprovalKind; fingerprint: string; content: string }
 export interface ApprovalDetection {
   state: 'approval' | 'partial' | 'other';

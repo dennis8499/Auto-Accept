@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { asObject, chatVersions, JsonObject, LEGACY_IDE_VERSION } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
+const BRIDGE_REVISION = 3;
 export const LAUNCHER = 'chat-launcher.exe';
 export const CLI_SETTING = 'chatgpt.cliExecutable';
 const BRIDGE_FILES = [LAUNCHER, 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js'];
@@ -16,6 +17,7 @@ export interface ChatInstall {
   codexPath: string;
   extensionsRoot: string;
   ideVersion?: string;
+  bridgeRevision?: number;
   previousCli: null | undefined;
   addedSyncExclusion: boolean;
   previousSyncUnset: boolean;
@@ -41,6 +43,7 @@ export function readBridge(directory: string): ChatInstall | undefined {
     if (typeof value !== 'string' || !path.isAbsolute(value)) return undefined;
   }
   if (data.ideVersion !== undefined && typeof data.ideVersion !== 'string') return undefined;
+  if (data.bridgeRevision !== undefined && !Number.isSafeInteger(data.bridgeRevision)) return undefined;
   if (data.previousCli !== null && data.previousCli !== undefined) return undefined;
   if (typeof data.addedSyncExclusion !== 'boolean' || typeof data.previousSyncUnset !== 'boolean') return undefined;
   return data as unknown as ChatInstall;
@@ -83,7 +86,8 @@ function matchesBundle(installation: ChatInstall, bundled: BundledCodex): boolea
 }
 
 export function bridgeMatches(installation: ChatInstall, bundled: BundledCodex, codePath: string): boolean {
-  return matchesBundle(installation, bundled) && equalPath(installation.codePath, codePath)
+  return installation.bridgeRevision === BRIDGE_REVISION && matchesBundle(installation, bundled)
+    && equalPath(installation.codePath, codePath)
     && BRIDGE_FILES.every(file => existsSync(path.join(path.dirname(installation.launcher), file)));
 }
 
@@ -159,6 +163,7 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
       codexPath: bundled.executable,
       extensionsRoot: bundled.extensionsRoot,
       ideVersion: bundled.version,
+      bridgeRevision: BRIDGE_REVISION,
       previousCli,
       addedSyncExclusion: needsSyncWrite || owned?.addedSyncExclusion === true,
       previousSyncUnset: needsSyncWrite ? previousSync === undefined : owned?.previousSyncUnset === true,

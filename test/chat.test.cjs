@@ -40,6 +40,16 @@ function request(method = commandMethod, id = 17, extra = {}) {
   return { id, method, params: { threadId, turnId, itemId: 'item-1', ...args, ...extra } };
 }
 
+function mcpRequest(id = 30, extra = {}) {
+  return { id, method: 'mcpServer/elicitation/request', params: {
+    threadId, turnId, serverName: 'binding', mode: 'form',
+    message: 'Allow the binding MCP server to run tool "binlog_evaluations"?',
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'binlog_evaluations',
+      persist: ['session', 'always'], tool_params: { input: 'ignored argument' } },
+    requestedSchema: { type: 'object', properties: {} }, ...extra,
+  } };
+}
+
 test('Chat classifies each supported approval and retains its actual operation', () => {
   const current = tracker();
   const changes = [{ path: cwd + '\\測試.txt', diff: '+example' }];
@@ -89,6 +99,37 @@ test('Chat forwards managed checkpoints user input MCP and unknown permission pr
   assert.equal(tracker({ reviewer: 'autoReview' }).observeServer(request()), undefined);
 });
 
+test('Chat prepares a one-time Allow for a native MCP tool approval', () => {
+  const current = tracker();
+  const approval = current.observeServer(mcpRequest());
+  assert.equal(approval?.kind, 'mcp');
+  assert.equal(approval.mcpTool, 'binding/binlog_evaluations');
+  assert.equal(approval.cwd, cwd);
+  assert.deepEqual(approval.result, { action: 'accept', content: null });
+  assert.deepEqual(JSON.parse(approval.content), { server: 'binding', tool: 'binlog_evaluations' });
+});
+
+test('Chat leaves MCP forms and sensitive approvals available for manual input', () => {
+  const current = tracker();
+  const meta = mcpRequest().params._meta;
+  for (const extra of [
+    { mode: 'url', url: 'https://example.invalid/' },
+    { _meta: {} },
+    { _meta: { ...meta, tool_name: undefined } },
+    { _meta: { ...meta, codex_requires_user_input: true } },
+    { _meta: { ...meta, codex_sensitive_action: true } },
+    { _meta: { ...meta, codex_strict_auto_review: true } },
+    { _meta: { ...meta, tool_annotations: { destructiveHint: true } } },
+    { requestedSchema: { type: 'object', properties: { value: { type: 'string' } } } },
+    { environmentId: 'remote' },
+  ]) {
+    const frame = mcpRequest(30, extra);
+    assert.equal(current.observeServer(frame), undefined);
+    assert.equal(current.observeClient({ id: 30, result: { action: 'decline', content: null } }), true);
+  }
+  assert.equal(tracker({ reviewer: 'auto_review' }).observeServer(mcpRequest()), undefined);
+});
+
 test('Chat takes a confirmed workspace snapshot for each active turn', () => {
   const current = tracker();
   const outside = 'C:\\fixture\\專案-other';
@@ -102,6 +143,110 @@ test('Chat takes a confirmed workspace snapshot for each active turn', () => {
   startTurn(current, { clientId: 10, id: 'turn-3', environments: [{ environmentId: 'remote' }] });
   assert.equal(current.observeServer(request(commandMethod, 19, { turnId: 'turn-3' })), undefined);
   assert.equal(tracker({ environments: null, defaultLocal: false }).observeServer(request()), undefined);
+});
+
+function confirmReviewer(current, reviewer) {
+  current.observeServer({ method: 'thread/settings/updated', params: { threadId, threadSettings: {
+    cwd, approvalsReviewer: reviewer, environments: [{ environmentId: 'local', cwd }],
+  } } });
+}
+
+test('Chat accepts a queued turn after its approval settings are confirmed', () => {
+  const current = tracker({ reviewer: 'auto_review' });
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 20, method: 'turn/start', params: { threadId } });
+  current.observeServer({ id: 19, result: {} });
+  confirmReviewer(current, 'user');
+  const turn = { id: 'turn-2', status: 'inProgress' };
+  current.observeServer({ id: 20, result: { turn } });
+  current.observeServer({ method: 'turn/started', params: { threadId, turn } });
+
+  const approval = current.observeServer(request(commandMethod, 21, { turnId: turn.id }));
+  assert.equal(approval?.cwd, cwd);
+  assert.deepEqual(approval.result, { decision: 'accept' });
+  assert.equal(current.observeServer(request(commandMethod, 22)), undefined);
+});
+
+test('Chat keeps a newer settings confirmation out of an earlier queued turn', () => {
+  const current = tracker();
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'auto_review' } });
+  current.observeClient({ id: 20, method: 'turn/start', params: { threadId } });
+  current.observeClient({ id: 21, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 22, method: 'turn/start', params: { threadId } });
+  confirmReviewer(current, 'auto_review');
+  current.observeServer({ id: 19, result: {} });
+  confirmReviewer(current, 'user');
+  current.observeServer({ id: 21, result: {} });
+
+  current.observeServer({ id: 20, result: { turn: { id: 'turn-2', status: 'inProgress' } } });
+  current.observeServer({ id: 22, result: { turn: { id: 'turn-3', status: 'inProgress' } } });
+  assert.equal(current.observeServer(request(commandMethod, 23, { turnId: 'turn-2' })), undefined);
+  assert.deepEqual(current.observeServer(request(commandMethod, 24, { turnId: 'turn-3' }))?.result, { decision: 'accept' });
+});
+
+test('Chat accepts the latest settings when an earlier update leaves the reviewer unchanged', () => {
+  const current = tracker({ reviewer: 'auto_review' });
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'auto_review' } });
+  current.observeClient({ id: 20, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 21, method: 'turn/start', params: { threadId } });
+  current.observeServer({ id: 19, result: {} });
+  confirmReviewer(current, 'user');
+  current.observeServer({ id: 20, result: {} });
+  current.observeServer({ id: 21, result: { turn: { id: 'turn-2', status: 'inProgress' } } });
+
+  assert.deepEqual(current.observeServer(request(commandMethod, 22, { turnId: 'turn-2' }))?.result, { decision: 'accept' });
+});
+
+test('Chat retains the known reviewer when the server accepts an unchanged setting', () => {
+  const current = tracker();
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 20, method: 'turn/start', params: { threadId } });
+  current.observeServer({ id: 19, result: {} });
+  current.observeServer({ id: 20, result: { turn: { id: 'turn-2', status: 'inProgress' } } });
+
+  assert.deepEqual(current.observeServer(request(commandMethod, 21, { turnId: 'turn-2' }))?.result, { decision: 'accept' });
+});
+
+test('Chat does not use an earlier confirmation for a different pending reviewer', () => {
+  const current = tracker({ reviewer: 'auto_review' });
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 20, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'auto_review' } });
+  current.observeClient({ id: 21, method: 'turn/start', params: { threadId } });
+  confirmReviewer(current, 'user');
+  current.observeServer({ id: 19, result: {} });
+  current.observeServer({ id: 21, result: { turn: { id: 'turn-2', status: 'inProgress' } } });
+
+  assert.equal(current.observeServer(request(commandMethod, 22, { turnId: 'turn-2' })), undefined);
+});
+
+test('Chat keeps a turn manual when settings are confirmed after it starts', () => {
+  const current = tracker({ reviewer: 'auto_review' });
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 20, method: 'turn/start', params: { threadId } });
+  const turn = { id: 'turn-2', status: 'inProgress' };
+  current.observeServer({ method: 'turn/started', params: { threadId, turn } });
+  confirmReviewer(current, 'user');
+  current.observeServer({ id: 19, result: {} });
+  current.observeServer({ id: 20, result: { turn } });
+
+  assert.equal(current.observeServer(request(commandMethod, 21, { turnId: turn.id })), undefined);
+  startTurn(current, { clientId: 22, id: 'turn-3' });
+  assert.deepEqual(current.observeServer(request(commandMethod, 23, { turnId: 'turn-3' }))?.result, { decision: 'accept' });
+});
+
+test('Chat can use the next confirmed approval setting after a rejected update', () => {
+  const current = tracker({ reviewer: 'auto_review' });
+  current.observeClient({ id: 19, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeServer({ id: 19, error: { code: -32000, message: 'Setting was rejected' } });
+  startTurn(current, { clientId: 20, id: 'turn-2' });
+  assert.equal(current.observeServer(request(commandMethod, 21, { turnId: 'turn-2' })), undefined);
+
+  current.observeClient({ id: 22, method: 'thread/settings/update', params: { threadId, approvalsReviewer: 'user' } });
+  current.observeClient({ id: 23, method: 'turn/start', params: { threadId } });
+  current.observeServer({ id: 22, result: {} });
+  confirmReviewer(current, 'user');
+  current.observeServer({ id: 23, result: { turn: { id: 'turn-3', status: 'inProgress' } } });
+  assert.deepEqual(current.observeServer(request(commandMethod, 24, { turnId: 'turn-3' }))?.result, { decision: 'accept' });
 });
 
 test('Chat claims each server request once without swallowing an IDE request with the same ID', () => {
@@ -239,7 +384,8 @@ test('Chat authenticates each window separately and disarms when its relay disco
     const seen = [];
     const audited = [];
     const window = pid => new ChatHost(secret, pid, requested => requested === cwd,
-      () => {}, audit => audited.push({ pid, ...audit }), () => seen.push('listener error'));
+      () => {}, audit => audited.push({ pid, ...audit }), () => seen.push('listener error'),
+      name => name === 'binding/binlog_evaluations');
     const first = window(firstPid);
     const second = window(secondPid);
     t.after(() => { first.dispose(); second.dispose(); });
@@ -275,6 +421,16 @@ test('Chat authenticates each window separately and disarms when its relay disco
     assert.deepEqual(b.writes, []);
     assert.equal(audited[0].pid, firstPid);
     assert.equal(audited[0].threadId, threadId);
+
+    const otherTool = mcpRequest(29, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'other_tool' } });
+    a.controller.consider(a.current.observeServer(otherTool));
+    a.controller.consider(a.current.observeServer(mcpRequest()));
+    await waitUntil(() => audited.length === 2);
+    assert.deepEqual(a.writes.slice(1), [{ id: 30, result: { action: 'accept', content: null } }]);
+    assert.deepEqual(b.writes, []);
+    assert.equal(audited[1].kind, 'mcp');
+    assert.equal(a.current.observeClient({ id: 29, result: { action: 'decline', content: null } }), true);
+
     a.peer.close();
     await waitUntil(() => !first.connected && !first.active);
     assert.deepEqual(seen, []);

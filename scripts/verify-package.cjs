@@ -37,6 +37,7 @@ assert.equal(manifest.version, localManifest.version);
 assert.equal(manifest.publisher, 'local-codex');
 assert.equal(manifest.displayName, 'Codex Auto-Accept');
 assert.deepEqual(manifest.contributes.commands, localManifest.contributes.commands);
+assert.deepEqual(manifest.contributes.configuration, localManifest.contributes.configuration);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
   'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
   'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',

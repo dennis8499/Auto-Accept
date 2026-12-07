@@ -77,6 +77,26 @@ function requestedPermissions(value: unknown): JsonObject | undefined {
   return Object.keys(granted).length ? granted : undefined;
 }
 
+function mcpToolRequest(params: JsonObject): { server: string; tool: string } | undefined {
+  const meta = asObject(params._meta);
+  if (params.mode !== 'form' || meta?.codex_approval_kind !== 'mcp_tool_call') return undefined;
+  const guardFlags = [meta.codex_requires_user_input, meta.codex_sensitive_action, meta.codex_strict_auto_review,
+    asObject(meta.tool_annotations)?.destructiveHint];
+  if (guardFlags.some(flag => flag != null && flag !== false)
+    || (meta.approvals_reviewer != null && meta.approvals_reviewer !== 'user')
+    || (meta.tool_annotations != null && !asObject(meta.tool_annotations))) return undefined;
+  const schema = asObject(params.requestedSchema);
+  const properties = asObject(schema?.properties);
+  if (schema?.type !== 'object' || !properties || Object.keys(properties).length
+    || !knownFields(schema, ['type', 'properties', 'required', 'additionalProperties'])
+    || (schema.required != null && (!Array.isArray(schema.required) || schema.required.length !== 0))
+    || (schema.additionalProperties != null && schema.additionalProperties !== false)) return undefined;
+  const server = asString(params.serverName);
+  const tool = asString(meta.tool_name);
+  const name = /^[\w.-]+$/;
+  return server && tool && name.test(server) && name.test(tool) ? { server, tool } : undefined;
+}
+
 interface Scope {
   cwd?: string;
   local?: boolean;
@@ -88,9 +108,17 @@ interface Turn {
   changes: Map<string, unknown[]>;
 }
 
+interface SettingsChange {
+  expected: Scope;
+  unchanged?: Scope;
+  scope?: Scope | null;
+}
+
 interface ClientRequest {
   method: string;
   threadId?: string;
+  params?: JsonObject;
+  settingsChange?: SettingsChange;
   scope?: Scope;
   previousScope?: Scope;
   turnId?: string;
@@ -104,6 +132,7 @@ export interface ChatApproval {
   kind: ApprovalKind;
   content: string;
   result: JsonObject;
+  mcpTool?: string;
 }
 
 function turnKey(threadId: string, turnId: string): string {
@@ -115,6 +144,7 @@ const THREAD_OPEN = ['thread/start', 'thread/resume', 'thread/fork'];
 /** Tracks approvals on one App Server stdio connection. IDE and server IDs are separate. */
 export class ChatApprovals {
   private readonly threads = new Map<string, Scope>();
+  private readonly settingsChanges = new Map<string, SettingsChange>();
   private readonly turns = new Map<string, Turn>();
   private readonly calls = new Map<RequestId, ClientRequest>();
   private readonly pending = new Map<RequestId, ChatApproval>();
@@ -136,21 +166,28 @@ export class ChatApprovals {
     if (!this.tracking) return true;
     const params = asObject(message.params);
     const threadId = asString(params?.threadId);
+    const pendingSettings = threadId ? this.settingsChanges.get(threadId) : undefined;
     if (method === 'turn/start' && threadId) {
-      const current = this.threads.get(threadId);
-      this.calls.set(id, { method, threadId, previousScope: current, scope: current && this.updateScope(current, params) });
+      this.calls.set(id, { method, threadId, params, settingsChange: pendingSettings,
+        previousScope: pendingSettings ? pendingSettings.scope ?? undefined : this.threads.get(threadId) });
     } else if (THREAD_OPEN.includes(method)) {
       this.calls.set(id, { method });
     } else if (method === 'thread/settings/update' && threadId) {
-      // A later turn needs newly confirmed settings. Existing turns keep their own snapshot.
+      // The confirmation can arrive after the IDE submits its next turn.
+      const current = pendingSettings ? pendingSettings.scope : this.threads.get(threadId);
+      const expected = this.updateScope({}, params);
+      const sameReviewer = current && expected.reviewer === current.reviewer && expected.reviewer !== undefined
+        && Object.keys(params ?? {}).every(key => key === 'threadId' || key === 'approvalsReviewer');
+      const settingsChange: SettingsChange = { expected, unchanged: sameReviewer ? current : undefined };
+      this.settingsChanges.set(threadId, settingsChange);
+      this.calls.set(id, { method, threadId, settingsChange });
       this.threads.delete(threadId);
     } else if (['turn/settings/update', 'turn/interrupt'].includes(method) && threadId) {
       const turnId = asString(params?.turnId);
       if (turnId) this.endTurn(threadId, turnId, false);
       else this.endThreadTurns(threadId, false);
     } else if (['thread/archive', 'thread/delete', 'thread/unsubscribe'].includes(method) && threadId) {
-      this.endThreadTurns(threadId, false);
-      this.threads.delete(threadId);
+      this.closeThread(threadId, false);
     }
     return true;
   }
@@ -174,20 +211,26 @@ export class ChatApprovals {
       if (key) this.threads.set(key, this.updateScope(this.threads.get(key) ?? {}, thread));
     } else if (method === 'thread/settings/updated' && threadId) {
       const settings = asObject(params.threadSettings);
-      if (settings) this.threads.set(threadId, this.updateScope({}, settings));
+      if (settings) {
+        const scope = this.updateScope({}, settings);
+        const change = this.settingsChanges.get(threadId);
+        if (change) {
+          const { cwd, local, reviewer } = change.expected;
+          const matches = (!cwd || cwd.toLowerCase() === scope.cwd?.toLowerCase())
+            && (local === undefined || local === scope.local) && (!reviewer || reviewer === scope.reviewer);
+          change.scope = matches ? scope : null;
+        }
+        this.threads.set(threadId, scope);
+      }
     } else if (method === 'turn/started' && threadId) {
       const key = asString(asObject(params.turn)?.id);
       const starting = [...this.calls.values()].filter(call => call.method === 'turn/start' && call.threadId === threadId);
-      if (key && starting.length === 1 && starting[0].scope) {
-        starting[0].turnId = key;
-        this.startTurn(threadId, key, starting[0].scope);
-      }
+      if (key && starting.length === 1) this.observeTurnStarted(starting[0], threadId, key);
     } else if (['turn/completed', 'turn/aborted'].includes(method) && threadId) {
       const key = asString(asObject(params.turn)?.id) ?? turnId;
       if (key) this.endTurn(threadId, key);
     } else if (['thread/closed', 'thread/archived', 'thread/deleted'].includes(method) && threadId) {
-      this.endThreadTurns(threadId);
-      this.threads.delete(threadId);
+      this.closeThread(threadId);
     } else if (method === 'serverRequest/resolved') {
       const requestId = asId(params.requestId);
       if (requestId !== undefined && this.pending.has(requestId)) this.finish(requestId);
@@ -215,6 +258,7 @@ export class ChatApprovals {
     this.tracking = false;
     this.pending.clear();
     this.threads.clear();
+    this.settingsChanges.clear();
     this.turns.clear();
     this.calls.clear();
   }
@@ -238,7 +282,24 @@ export class ChatApprovals {
   private observeResult(id: RequestId, result: JsonObject | undefined): void {
     const call = this.calls.get(id);
     this.calls.delete(id);
-    if (!call || !result) return;
+    if (!call) return;
+    if (call.method === 'thread/settings/update' && call.threadId && call.settingsChange) {
+      const change = call.settingsChange;
+      const latest = this.settingsChanges.get(call.threadId) === change;
+      if (!result) {
+        change.scope = null;
+        if (latest) {
+          this.settingsChanges.delete(call.threadId);
+          this.threads.delete(call.threadId);
+        }
+      } else if (change.scope === undefined && change.unchanged) {
+        // App Server does not notify subscribers when a setting is unchanged.
+        change.scope = change.unchanged;
+        if (latest) this.threads.set(call.threadId, change.unchanged);
+      }
+      return;
+    }
+    if (!result) return;
     if (THREAD_OPEN.includes(call.method)) {
       const thread = asObject(result.thread);
       const threadId = asString(thread?.id);
@@ -246,14 +307,27 @@ export class ChatApprovals {
         const scope = this.updateScope({}, thread);
         this.threads.set(threadId, this.updateScope(scope, result));
       }
-    } else if (call.method === 'turn/start' && call.threadId && call.scope) {
+    } else if (call.method === 'turn/start' && call.threadId) {
       const turn = asObject(result.turn);
       const turnId = asString(turn?.id);
       if (turnId && turn?.status === 'inProgress') {
-        this.startTurn(call.threadId, turnId, call.scope);
-        if (this.threads.get(call.threadId) === call.previousScope) this.threads.set(call.threadId, call.scope);
+        this.observeTurnStarted(call, call.threadId, turnId);
+        if (call.turnId === turnId && call.scope && this.threads.get(call.threadId) === call.previousScope) {
+          this.threads.set(call.threadId, call.scope);
+          if (this.settingsChanges.get(call.threadId) === call.settingsChange) this.settingsChanges.delete(call.threadId);
+        }
       }
     }
+  }
+
+  private observeTurnStarted(call: ClientRequest, threadId: string, turnId: string): void {
+    if (call.turnId !== undefined) return;
+    call.turnId = turnId;
+    const confirmed = call.previousScope ?? call.settingsChange?.scope;
+    if (!confirmed) return;
+    call.previousScope = confirmed;
+    call.scope = this.updateScope(confirmed, call.params);
+    this.startTurn(threadId, turnId, call.scope);
   }
 
   private startTurn(threadId: string, turnId: string, scope: Scope): void {
@@ -280,6 +354,15 @@ export class ChatApprovals {
       if (thread === threadId) this.endTurn(thread, turn, resolved);
     }
     for (const [id, call] of this.calls) {
+      if (call.threadId === threadId && call.method === 'turn/start') this.calls.delete(id);
+    }
+  }
+
+  private closeThread(threadId: string, resolved = true): void {
+    this.endThreadTurns(threadId, resolved);
+    this.threads.delete(threadId);
+    this.settingsChanges.delete(threadId);
+    for (const [id, call] of this.calls) {
       if (call.threadId === threadId) this.calls.delete(id);
     }
   }
@@ -299,12 +382,21 @@ export class ChatApprovals {
       return undefined;
     }
     const itemId = asString(params.itemId);
-    if (!itemId) return undefined;
     let kind: ApprovalKind;
     let result: JsonObject = { decision: 'accept' };
     let content: JsonObject;
+    let mcpTool: string | undefined;
     const reason = asString(params.reason);
-    if (method === 'item/commandExecution/requestApproval') {
+    if (method === 'mcpServer/elicitation/request') {
+      const tool = mcpToolRequest(params);
+      if (!tool) return undefined;
+      kind = 'mcp';
+      mcpTool = tool.server + '/' + tool.tool;
+      result = { action: 'accept', content: null };
+      content = tool;
+    } else if (!itemId) {
+      return undefined;
+    } else if (method === 'item/commandExecution/requestApproval') {
       if (params.kind !== 'command' && params.kind !== 'writeStdin') return undefined;
       if (!Array.isArray(params.availableDecisions) || !params.availableDecisions.includes('accept')) return undefined;
       if (params.networkApprovalContext != null) {
@@ -331,7 +423,7 @@ export class ChatApprovals {
     } else {
       return undefined;
     }
-    const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result };
+    const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result, mcpTool };
     this.pending.set(requestId, approval);
     return approval;
   }

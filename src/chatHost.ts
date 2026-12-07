@@ -13,7 +13,7 @@ export interface ChatAudit {
   content: string;
 }
 
-const APPROVAL_KINDS: ApprovalKind[] = ['command', 'edit', 'network', 'input', 'permissions'];
+const APPROVAL_KINDS: ApprovalKind[] = ['command', 'edit', 'network', 'input', 'permissions', 'mcp'];
 
 export function workspaceContains(roots: readonly string[], cwd: string): boolean {
   const directory = localPath(cwd);
@@ -42,7 +42,7 @@ export class ChatHost {
 
   constructor(secret: string, pid: number, private readonly workspaceIncludes: (cwd: string) => boolean,
     private readonly onChange: () => void, private readonly onAudit: (message: ChatAudit) => void,
-    onError: () => void) {
+    onError: () => void, private readonly allowsMcpTool: (tool: string) => boolean = () => false) {
     this.server = createServer(socket => {
       if (this.closed) return socket.destroy();
       this.sockets.add(socket);
@@ -119,10 +119,11 @@ export class ChatHost {
         this.committed = this.enabled;
         this.onChange();
       }
-    } else if (message.type === 'permit' && typeof message.ticket === 'number') {
+    } else if ((message.type === 'permit' || message.type === 'mcpPermit') && typeof message.ticket === 'number') {
       const allowed = this.enabled && message.generation === this.generation
         && this.peers.get(peer) === this.generation && typeof message.cwd === 'string'
-        && this.workspaceIncludes(message.cwd);
+        && this.workspaceIncludes(message.cwd)
+        && (message.type === 'permit' || (typeof message.mcpTool === 'string' && this.allowsMcpTool(message.mcpTool)));
       peer.send({ type: 'permit', generation: message.generation, ticket: message.ticket, allowed });
     } else if (message.type === 'sent') {
       const { requestId, threadId, turnId, kind, content } = message;
