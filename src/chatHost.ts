@@ -2,7 +2,7 @@ import { createServer, Server, Socket } from 'node:net';
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { ChatPeer, authenticateChatPeer, chatPipe } from './chatIpc';
-import { asId, JsonObject, localPath } from './chatProtocol';
+import { asId, isMcpSkipReason, isMcpToolKey, JsonObject, localPath, McpSkip } from './chatProtocol';
 import type { ApprovalKind } from './approvalPrompt';
 
 export interface ChatAudit {
@@ -42,7 +42,8 @@ export class ChatHost {
 
   constructor(secret: string, pid: number, private readonly workspaceIncludes: (cwd: string) => boolean,
     private readonly onChange: () => void, private readonly onAudit: (message: ChatAudit) => void,
-    onError: () => void, private readonly allowsMcpTool: (tool: string) => boolean = () => false) {
+    onError: () => void, private readonly allowsMcpTool: (tool: string) => boolean = () => false,
+    private readonly onMcpSkipped: (diagnostic: McpSkip) => void = () => {}) {
     this.server = createServer(socket => {
       if (this.closed) return socket.destroy();
       this.sockets.add(socket);
@@ -112,6 +113,7 @@ export class ChatHost {
 
   private receive(peer: ChatPeer, message: JsonObject): void {
     if (this.closed || !this.peers.has(peer)) return;
+    const armed = this.enabled && message.generation === this.generation && this.peers.get(peer) === this.generation;
     if (message.type === 'ack' && message.generation === this.generation) {
       this.peers.set(peer, this.generation);
       if (!this.changing) {
@@ -120,11 +122,18 @@ export class ChatHost {
         this.onChange();
       }
     } else if ((message.type === 'permit' || message.type === 'mcpPermit') && typeof message.ticket === 'number') {
-      const allowed = this.enabled && message.generation === this.generation
-        && this.peers.get(peer) === this.generation && typeof message.cwd === 'string'
-        && this.workspaceIncludes(message.cwd)
+      const inWorkspace = armed && typeof message.cwd === 'string' && this.workspaceIncludes(message.cwd);
+      const allowed = inWorkspace
         && (message.type === 'permit' || (typeof message.mcpTool === 'string' && this.allowsMcpTool(message.mcpTool)));
       peer.send({ type: 'permit', generation: message.generation, ticket: message.ticket, allowed });
+      if (armed && !allowed && message.type === 'mcpPermit' && isMcpToolKey(message.mcpTool)) {
+        this.onMcpSkipped(inWorkspace ? { reasonCode: 'tool_not_allowlisted', mcpTool: message.mcpTool }
+          : { reasonCode: 'workspace_unverified' });
+      }
+    } else if (message.type === 'mcpSkipped' && armed && isMcpSkipReason(message.reasonCode)) {
+      const { reasonCode, cwd, mcpTool } = message;
+      const canIdentify = isMcpToolKey(mcpTool) && typeof cwd === 'string' && this.workspaceIncludes(cwd);
+      this.onMcpSkipped(canIdentify ? { reasonCode, mcpTool } : { reasonCode });
     } else if (message.type === 'sent') {
       const { requestId, threadId, turnId, kind, content } = message;
       if (asId(requestId) !== undefined && typeof threadId === 'string' && typeof turnId === 'string'

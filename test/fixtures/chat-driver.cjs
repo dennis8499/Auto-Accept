@@ -19,12 +19,15 @@ async function activate(context) {
   const prefix = path.join(directory, 'window-' + process.pid);
   const run = setInterval(async () => {
     if (!fs.existsSync(prefix + '.request')) return;
-    const { action, id } = JSON.parse(fs.readFileSync(prefix + '.request', 'utf8'));
+    const { action, id, value } = JSON.parse(fs.readFileSync(prefix + '.request', 'utf8'));
     fs.unlinkSync(prefix + '.request');
     const result = { id };
     try {
       if (commands[action]) await vscode.commands.executeCommand(commands[action]);
       const config = vscode.workspace.getConfiguration();
+      if (action === 'setAllowedMcpTools') {
+        await config.update('codexAutoAccept.chat.allowedMcpTools', value, vscode.ConfigurationTarget.Global);
+      }
       result.cliExecutable = config.inspect('chatgpt.cliExecutable')?.globalValue;
       result.ignoredSettings = config.get('settingsSync.ignoredSettings');
     } catch (error) {

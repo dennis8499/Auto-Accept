@@ -173,17 +173,17 @@ function running(pid) {
   catch { return false; }
 }
 
-function auditRecords(logs) {
+function auditRecords(logs, event = 'approval.sent') {
   if (!fs.existsSync(logs)) return [];
   return fs.readdirSync(logs, { withFileTypes: true }).flatMap(entry => {
     const filename = path.join(logs, entry.name);
-    if (entry.isDirectory()) return auditRecords(filename);
+    if (entry.isDirectory()) return auditRecords(filename, event);
     if (!entry.name.endsWith('Codex Auto-Accept.log')) return [];
     return fs.readFileSync(filename, 'utf8').split('\n').flatMap(line => {
       const begin = line.indexOf('{');
       if (begin < 0) return [];
       const value = JSON.parse(line.slice(begin));
-      return value.event === 'approval.sent' && value.source === 'chat' ? [value] : [];
+      return value.event === event && value.source === 'chat' ? [value] : [];
     });
   });
 }
@@ -197,6 +197,7 @@ async function main() {
   fs.mkdirSync(cache, { recursive: true });
   const base = fs.mkdtempSync(path.join(cache, 'chat-integration-'));
   const data = path.join(base, 'vscode');
+  const logs = path.join(data, 'logs');
   const exts = path.join(base, 'extensions');
   const codexState = path.join(base, 'codex');
   const folder = path.join(base, 'workspace');
@@ -216,7 +217,7 @@ async function main() {
     'chatgpt.localeOverride': 'en',
     'git.openRepositoryInParentFolders': 'never',
     'settingsSync.ignoredSettings': ['editor.fontSize'],
-    'codexAutoAccept.chat.allowedMcpTools': ['binding/binlog_evaluations'],
+    'codexAutoAccept.chat.allowedMcpTools': [],
     'extensions.autoUpdate': 'off',
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
@@ -270,10 +271,10 @@ async function main() {
   function windows() {
     return fs.readdirSync(base).filter(name => /^window-\d+\.json$/.test(name)).map(name => json(path.join(base, name))).filter(Boolean);
   }
-  async function perform(window, action) {
+  async function perform(window, action, value) {
     const prefix = path.join(base, 'window-' + window.pid);
     const id = ++callId;
-    fs.writeFileSync(prefix + '.tmp', JSON.stringify({ id, action }));
+    fs.writeFileSync(prefix + '.tmp', JSON.stringify({ id, action, value }));
     fs.renameSync(prefix + '.tmp', prefix + '.request');
     const result = await until(() => {
       const reply = json(prefix + '.response');
@@ -327,6 +328,23 @@ async function main() {
     console.log('PASS chat-off-to-on-answers-native-pending-approval');
 
     await sendPrompt(inspector, view, 'mcp');
+    const skipped = await until(() => auditRecords(logs, 'approval.skipped').find(record => record.kind === 'mcp'),
+      'The enabled Chat window did not explain why the unlisted MCP tool was skipped');
+    assert.equal(skipped.reasonCode, 'tool_not_allowlisted');
+    assert.equal(skipped.mcpTool, 'binding/binlog_evaluations');
+    assert.match(skipped.reason, /codexAutoAccept\.chat\.allowedMcpTools/);
+    assert.deepEqual(Object.keys(skipped).sort(), ['event', 'kind', 'mcpTool', 'reason', 'reasonCode', 'runId', 'source', 'timestamp']);
+    await until(() => sidebar(inspector, view.view, `
+      return doc.body.textContent.includes('binlog_evaluations') && [...doc.querySelectorAll('button')].some(button =>
+        ['Allow', 'Allow once'].includes(button.innerText.trim()) && !button.disabled && button.getClientRects().length > 0);
+    `), 'The native MCP approval card was not available for manual approval');
+    assert.deepEqual(provider.mcpCalls, []);
+    console.log('PASS chat-reports-unlisted-mcp-tool-with-pending-native-approval');
+
+    await perform(first, 'setAllowedMcpTools', [skipped.mcpTool]);
+    await until(() => state(view, 'OFF'), 'Changing the MCP allowlist did not switch Chat OFF');
+    await perform(first, 'toggle');
+    await until(() => state(view, 'ON'), 'Window could not switch Chat ON after changing the MCP allowlist');
     await until(() => worked('mcp'), 'The enabled Chat window did not allow the listed MCP tool');
     console.log('PASS chat-approves-listed-mcp-tool-once');
 
@@ -372,7 +390,7 @@ async function main() {
     await pending(view, 'restored');
     await acceptManually(view, 'restored');
     const entries = await until(() => {
-      const records = auditRecords(path.join(data, 'logs'));
+      const records = auditRecords(logs);
       return records.length >= 3 ? records : undefined;
     }, 'The native Chat audit record was not persisted');
     assert.equal(entries.length, 3);
@@ -383,6 +401,8 @@ async function main() {
     const mcp = entries.filter(record => record.kind === 'mcp');
     assert.equal(mcp.length, 1);
     assert.deepEqual(JSON.parse(mcp[0].content), { server: 'binding', tool: 'binlog_evaluations' });
+    assert.equal(auditRecords(logs, 'approval.skipped').filter(record => record.kind === 'mcp').length, 1);
+    assert.deepEqual(provider.mcpCalls, ['binlog_evaluations']);
     console.log('PASS chat-restore-and-one-native-audit-entry-per-auto-approval');
   } finally {
     inspector?.close();

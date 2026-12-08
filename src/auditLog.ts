@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LogOutputChannel, Terminal } from 'vscode';
 import type { ApprovalKind } from './approvalPrompt';
+import type { McpSkipReason } from './chatProtocol';
 
 type AuditEvent = 'extension.started' | 'extension.stopped' | 'autoAccept.enabled' | 'autoAccept.disabled'
   | 'autoAccept.unavailable' | 'shellIntegration.ready' | 'session.started' | 'session.stopped'
@@ -13,7 +14,9 @@ export interface AuditDetails {
   requestId?: string | number;
   sessionId?: number;
   reason?: string;
+  reasonCode?: McpSkipReason;
   kind?: ApprovalKind;
+  mcpTool?: string;
   content?: string;
   exitCode?: number;
   launcher?: string;

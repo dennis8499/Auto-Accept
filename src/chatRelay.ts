@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
-import { asId, asObject, ChatApproval, ChatApprovals, JsonObject,
+import { asId, asObject, ChatApproval, ChatApprovals, JsonObject, McpSkipDiagnostic,
   localPath, parseObject, RequestId } from './chatProtocol';
 
 const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
@@ -97,6 +97,13 @@ export class RelayApprovals {
       cwd: approval.cwd, mcpTool: approval.mcpTool });
   }
 
+  reportMcpSkip({ reasonCode, cwd, mcpTool }: McpSkipDiagnostic): void {
+    if (!this.enabled || !this.canWrite()) return;
+    const message = { type: 'mcpSkipped', generation: this.generation, reasonCode };
+    const scoped = { ...message, cwd, mcpTool };
+    this.send(Buffer.byteLength(JSON.stringify(scoped)) <= MAX_FRAME_BYTES ? scoped : message);
+  }
+
   close(): void {
     this.enabled = false;
     this.waiting.clear();
@@ -138,7 +145,7 @@ function relay(): void {
   let initialized = false;
   let initId: RequestId | undefined;
   let defaultLocal = false;
-  const approvals = new ChatApprovals(() => defaultLocal);
+  const approvals = new ChatApprovals(() => defaultLocal, diagnostic => control?.reportMcpSkip(diagnostic));
 
   const canWrite = () => !!versions && initialized && !stopping && alive(launcherPid) && codex.stdin.writable;
   const disconnect = () => {

@@ -6,10 +6,10 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.4.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.5.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.4.vsix
+code --install-extension .\codex-auto-accept-0.2.5.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -99,6 +99,8 @@ Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及
 `approval.sent` 表示已送出單次核准輸入，包含 `kind` 與 `content`，不代表操作已成功執行。`content` 保留確認當下可見的核准標題、理由、指令、檔案差異或其他操作內容，排除核准選單及歷史畫面；換行、引號及控制字元以 JSON 跳脫保存。內容不自動摘要或遮罩，CLI 省略或畫面未顯示的資訊不補推。
 
 Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。MCP 工具核准記錄 `kind: "mcp"`，`content` 包含伺服器及工具名稱。
+
+**Chat ON** 時，如果轉接器略過原生 MCP 請求，查看 `source: "chat"`、`kind: "mcp"` 的 `approval.skipped`。`reason` 和 `reasonCode` 會指出原因，`mcpTool` 會在可驗證此視窗工作區及工具名稱時提供完整的 `伺服器/工具`。若原因是 `tool_not_allowlisted`，可以將信任工具的 `mcpTool` 值加入 VS Code 使用者設定的 `codexAutoAccept.chat.allowedMcpTools`，再重新開啟 Chat 自動核准。上方的 `binding/binlog_evaluations` 是測試工具名稱，設定時請使用實測紀錄中的值。
 
 日誌檔案由 VS Code 保存及清理。可在命令選單執行 **Developer: Open Logs Folder**，於目前或過去工作階段的 `window*/exthost` 下尋找 `Codex Auto-Accept.log`（檔名前可能有編號）。重新開啟 VS Code 後，Output 顯示新的工作階段；舊紀錄從日誌資料夾查看，保存期限依 VS Code 原生清理規則。同一提示重繪不會重複記錄核准或相同診斷；一般重繪途中短暫不完整的畫面會等穩定後才記錄。
 

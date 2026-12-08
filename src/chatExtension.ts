@@ -4,7 +4,7 @@ import { AuditLog } from './auditLog';
 import { ChatHost, workspaceContains } from './chatHost';
 import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, chatSettingsConflict, CLI_SETTING,
   configureChat, ownedBridge, restoreChat } from './chatInstall';
-import { chatVersions, localPath } from './chatProtocol';
+import { chatVersions, localPath, MCP_SKIP_REASONS } from './chatProtocol';
 
 const MCP_TOOLS_SETTING = 'chat.allowedMcpTools';
 
@@ -134,7 +134,9 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
             connectionError = '本機轉接器連線失敗。請重新載入 VS Code 或還原 Codex Chat 設定。';
             audit.write('watch.error', undefined, { source: 'chat', reason: connectionError }, 'warn');
             onChange();
-          }, allowsMcpTool);
+          }, allowsMcpTool, diagnostic => audit.write('approval.skipped', undefined, {
+            source: 'chat', kind: 'mcp', ...diagnostic, reason: MCP_SKIP_REASONS[diagnostic.reasonCode],
+          }));
       }
     }
     onChange();

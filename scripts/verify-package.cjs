@@ -5,7 +5,8 @@ const { inflateRawSync } = require('node:zlib');
 
 const root = path.resolve(__dirname, '..');
 const localManifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const bytes = fs.readFileSync(path.join(root, 'codex-auto-accept-' + localManifest.version + '.vsix'));
+const artifact = process.argv[2] ?? path.join(root, 'codex-auto-accept-' + localManifest.version + '.vsix');
+const bytes = fs.readFileSync(artifact);
 let end = bytes.length - 22;
 while (end >= Math.max(0, bytes.length - 65557) && bytes.readUInt32LE(end) !== 0x06054b50) end--;
 assert.ok(end >= 0, 'ZIP central directory must exist');

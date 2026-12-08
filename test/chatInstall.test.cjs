@@ -120,21 +120,24 @@ test('Chat restore removes its original Sync exclusion after rebuilding a missin
 });
 
 test('Chat replaces an older relay even when the official Codex version is unchanged', windows, async t => {
-  const f = fixture(t, { cli: null, sync: ['editor.fontSize'] });
-  const installed = await f.configure();
-  const { bridgeRevision, ...legacy } = installed;
-  const manifest = path.join(path.dirname(installed.launcher), 'bridge.json');
-  fs.writeFileSync(manifest, JSON.stringify(legacy));
-  fs.writeFileSync(path.join(path.dirname(installed.launcher), 'chatProtocol.js'), 'outdated relay');
+  for (const [name, bridgeRevision] of [['Unversioned relay', undefined], ['Revision 3 relay', 3]]) {
+    await t.test(name, async testContext => {
+      const f = fixture(testContext, { cli: null, sync: ['editor.fontSize'] });
+      const installed = await f.configure();
+      const manifest = path.join(path.dirname(installed.launcher), 'bridge.json');
+      fs.writeFileSync(manifest, JSON.stringify({ ...installed, bridgeRevision }));
+      fs.writeFileSync(path.join(path.dirname(installed.launcher), 'chatProtocol.js'), 'outdated relay');
 
-  const repaired = await f.configure();
-  assert.notEqual(repaired.launcher, installed.launcher);
-  assert.equal(repaired.bridgeRevision, bridgeRevision);
-  assert.equal(repaired.ideVersion, installed.ideVersion);
-  assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
-  assert.equal(await f.restore(), true);
-  assert.equal(f.state.cli, null);
-  assert.deepEqual(f.state.sync, ['editor.fontSize']);
+      const repaired = await f.configure();
+      assert.notEqual(repaired.launcher, installed.launcher);
+      assert.equal(repaired.bridgeRevision, 4);
+      assert.equal(repaired.ideVersion, installed.ideVersion);
+      assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
+      assert.equal(await f.restore(), true);
+      assert.equal(f.state.cli, null);
+      assert.deepEqual(f.state.sync, ['editor.fontSize']);
+    });
+  }
 });
 
 test('Chat launches the verified bundled binary and leaves an unrecognized executable in pass through mode', windows, async t => {

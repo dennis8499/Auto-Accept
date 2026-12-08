@@ -22,8 +22,9 @@ function startTurn(tracker, { clientId = 8, id = turnId, ...options } = {}) {
   tracker.observeServer({ id: clientId, result: { turn: { id, status: 'inProgress' } } });
 }
 
-function tracker({ reviewer = 'user', environments = [{ environmentId: 'local', cwd }], defaultLocal = true } = {}) {
-  const current = new ChatApprovals(() => defaultLocal);
+function tracker({ reviewer = 'user', environments = [{ environmentId: 'local', cwd }], defaultLocal = true,
+  onMcpSkipped } = {}) {
+  const current = new ChatApprovals(() => defaultLocal, onMcpSkipped);
   current.observeClient({ id: 6, method: 'thread/start', params: { cwd } });
   current.observeServer({ id: 6, result: {
     thread: { id: threadId, cwd, environments }, cwd, approvalsReviewer: reviewer,
@@ -109,25 +110,40 @@ test('Chat prepares a one-time Allow for a native MCP tool approval', () => {
   assert.deepEqual(JSON.parse(approval.content), { server: 'binding', tool: 'binlog_evaluations' });
 });
 
-test('Chat leaves MCP forms and sensitive approvals available for manual input', () => {
-  const current = tracker();
+test('Chat reports why MCP requests remain available for manual input', () => {
   const meta = mcpRequest().params._meta;
-  for (const extra of [
-    { mode: 'url', url: 'https://example.invalid/' },
-    { _meta: {} },
-    { _meta: { ...meta, tool_name: undefined } },
-    { _meta: { ...meta, codex_requires_user_input: true } },
-    { _meta: { ...meta, codex_sensitive_action: true } },
-    { _meta: { ...meta, codex_strict_auto_review: true } },
-    { _meta: { ...meta, tool_annotations: { destructiveHint: true } } },
-    { requestedSchema: { type: 'object', properties: { value: { type: 'string' } } } },
-    { environmentId: 'remote' },
-  ]) {
+  const tool = { cwd, mcpTool: 'binding/binlog_evaluations' };
+  const reasons = [
+    [{ turnId: null }, {}, { reasonCode: 'turn_unverified' }],
+    [{ turnId: 'unknown' }, {}, { reasonCode: 'turn_unverified' }],
+    [{}, { reviewer: 'autoReview' }, { reasonCode: 'reviewer_not_user', ...tool }],
+    [{ environmentId: 'remote' }, {}, { reasonCode: 'nonlocal_environment' }],
+    [{}, { environments: [], defaultLocal: true }, { reasonCode: 'nonlocal_environment' }],
+    [{ mode: 'url', url: 'https://example.invalid/' }, {}, { reasonCode: 'unsupported_mcp_request' }],
+    [{ _meta: {} }, {}, { reasonCode: 'unsupported_mcp_request' }],
+    [{ _meta: { ...meta, tool_name: 'invalid/tool' } }, {}, { reasonCode: 'unsupported_mcp_request' }],
+    [{ _meta: { ...meta, approvals_reviewer: 'auto_review' } }, {}, { reasonCode: 'reviewer_not_user', ...tool }],
+    [{ requestedSchema: { type: 'object', properties: { value: { type: 'string' } } } }, {},
+      { reasonCode: 'unsupported_mcp_request', ...tool }],
+    ...[
+      { codex_requires_user_input: true }, { codex_sensitive_action: true }, { codex_strict_auto_review: true },
+      { tool_annotations: { destructiveHint: true } },
+    ].map(flags => [{ _meta: { ...meta, ...flags } }, {}, { reasonCode: 'requires_user_confirmation', ...tool }]),
+  ];
+  for (const [extra, options, expected] of reasons) {
+    const skipped = [];
+    const current = tracker({ ...options, onMcpSkipped: reason => skipped.push(reason) });
     const frame = mcpRequest(30, extra);
     assert.equal(current.observeServer(frame), undefined);
+    assert.deepEqual(skipped, [expected]);
     assert.equal(current.observeClient({ id: 30, result: { action: 'decline', content: null } }), true);
   }
-  assert.equal(tracker({ reviewer: 'auto_review' }).observeServer(mcpRequest()), undefined);
+  const skipped = [];
+  const current = tracker({ onMcpSkipped: reason => skipped.push(reason) });
+  assert.equal(current.observeServer(request('item/tool/requestUserInput')), undefined);
+  assert.equal(current.observeServer(mcpRequest())?.mcpTool, tool.mcpTool);
+  assert.equal(current.observeServer(mcpRequest()), undefined);
+  assert.deepEqual(skipped, []);
 });
 
 test('Chat takes a confirmed workspace snapshot for each active turn', () => {
@@ -376,16 +392,17 @@ async function waitUntil(check) {
   assert.fail('Chat state did not converge');
 }
 
-test('Chat authenticates each window separately and disarms when its relay disconnects',
+test('Chat authenticates windows separately and reports MCP skips in the armed window',
   { skip: process.platform !== 'win32' }, async t => {
     const secret = 'ba'.repeat(32);
     const firstPid = process.pid + 1000000;
     const secondPid = firstPid + 1;
     const seen = [];
     const audited = [];
+    const skipped = [];
     const window = pid => new ChatHost(secret, pid, requested => requested === cwd,
       () => {}, audit => audited.push({ pid, ...audit }), () => seen.push('listener error'),
-      name => name === 'binding/binlog_evaluations');
+      name => name === 'binding/binlog_evaluations', record => skipped.push({ pid, ...record }));
     const first = window(firstPid);
     const second = window(secondPid);
     t.after(() => { first.dispose(); second.dispose(); });
@@ -393,18 +410,22 @@ test('Chat authenticates each window separately and disarms when its relay disco
     const attach = (pid, token) => {
       const socket = createConnection(chatPipe(pid));
       const peer = new ChatPeer(socket);
-      const current = tracker();
+      const current = tracker({ onMcpSkipped: diagnostic => controller.reportMcpSkip(diagnostic) });
       const writes = [];
+      let generation;
       const controller = new RelayApprovals(current, message => peer.send(message), (message, done) => {
         writes.push(message);
         done();
       }, () => true);
       socket.on('connect', () => authenticateChatPeer(peer, token, 'relay', () => {
-        peer.receive = message => controller.receive(message);
+        peer.receive = message => {
+          if (message.type === 'state') generation = message.generation;
+          controller.receive(message);
+        };
       }));
       peer.onClose(() => controller.close());
       t.after(() => peer.close());
-      return { peer, writes, controller, current };
+      return { peer, writes, controller, current, get generation() { return generation; } };
     };
     const rejected = attach(firstPid, 'fa'.repeat(32));
     await new Promise(resolve => rejected.peer.onClose(resolve));
@@ -422,6 +443,23 @@ test('Chat authenticates each window separately and disarms when its relay disco
     assert.equal(audited[0].pid, firstPid);
     assert.equal(audited[0].threadId, threadId);
 
+    const explicit = mcpRequest(28, { _meta: { ...mcpRequest().params._meta, codex_requires_user_input: true } });
+    assert.equal(a.current.observeServer(explicit), undefined);
+    assert.equal(b.current.observeServer(explicit), undefined);
+    const skippedFrame = { type: 'mcpSkipped', reasonCode: 'requires_user_confirmation', cwd,
+      mcpTool: 'binding/ignore_tool' };
+    b.peer.send({ ...skippedFrame, generation: b.generation });
+    a.peer.send({ ...skippedFrame, generation: a.generation - 1 });
+    a.peer.send({ ...skippedFrame, generation: a.generation, reasonCode: 'unknown' });
+
+    startTurn(a.current, { clientId: 9, id: 'sibling-turn', cwd: cwd + '-sibling' });
+    assert.equal(a.current.observeServer(mcpRequest(31, { ...explicit.params, turnId: 'sibling-turn' })), undefined);
+    a.controller.consider(a.current.observeServer(mcpRequest(32, { turnId: 'sibling-turn' })));
+
+    const longTool = 'binding/' + 'x'.repeat(Math.floor(MAX_FRAME_BYTES / 2));
+    a.controller.reportMcpSkip({ reasonCode: 'unsupported_mcp_request', cwd: 'C:\\' + 'x'.repeat(MAX_FRAME_BYTES / 2),
+      mcpTool: longTool });
+
     const otherTool = mcpRequest(29, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'other_tool' } });
     a.controller.consider(a.current.observeServer(otherTool));
     a.controller.consider(a.current.observeServer(mcpRequest()));
@@ -429,6 +467,15 @@ test('Chat authenticates each window separately and disarms when its relay disco
     assert.deepEqual(a.writes.slice(1), [{ id: 30, result: { action: 'accept', content: null } }]);
     assert.deepEqual(b.writes, []);
     assert.equal(audited[1].kind, 'mcp');
+    assert.deepEqual(skipped, [
+      { pid: firstPid, reasonCode: 'requires_user_confirmation', mcpTool: 'binding/binlog_evaluations' },
+      { pid: firstPid, reasonCode: 'requires_user_confirmation' },
+      { pid: firstPid, reasonCode: 'workspace_unverified' },
+      { pid: firstPid, reasonCode: 'unsupported_mcp_request' },
+      { pid: firstPid, reasonCode: 'tool_not_allowlisted', mcpTool: 'binding/other_tool' },
+    ]);
+    assert.equal(a.current.observeClient({ id: 28, result: { action: 'decline', content: null } }), true);
+    assert.equal(a.current.observeClient({ id: 32, result: { action: 'decline', content: null } }), true);
     assert.equal(a.current.observeClient({ id: 29, result: { action: 'decline', content: null } }), true);
 
     a.peer.close();

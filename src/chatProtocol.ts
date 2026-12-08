@@ -77,24 +77,67 @@ function requestedPermissions(value: unknown): JsonObject | undefined {
   return Object.keys(granted).length ? granted : undefined;
 }
 
-function mcpToolRequest(params: JsonObject): { server: string; tool: string } | undefined {
+export const MCP_SKIP_REASONS = {
+  turn_unverified: '無法驗證這筆 MCP 請求所屬的回合。',
+  reviewer_not_user: 'Codex 未確認這筆核准由使用者審核。',
+  nonlocal_environment: '無法確認這筆 MCP 請求在本機環境執行。',
+  requires_user_confirmation: '這筆 MCP 核准需要本人確認。',
+  unsupported_mcp_request: '這筆 MCP 請求的格式不支援自動核准。',
+  workspace_unverified: '無法確認這筆 MCP 請求屬於此視窗的工作區。',
+  tool_not_allowlisted: '此工具未列入 codexAutoAccept.chat.allowedMcpTools。',
+} as const;
+
+export type McpSkipReason = keyof typeof MCP_SKIP_REASONS;
+
+export interface McpSkip {
+  reasonCode: McpSkipReason;
+  mcpTool?: string;
+}
+
+export interface McpSkipDiagnostic extends McpSkip {
+  cwd?: string;
+}
+
+export function isMcpSkipReason(value: unknown): value is McpSkipReason {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(MCP_SKIP_REASONS, value);
+}
+
+export function isMcpToolKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value);
+}
+
+interface McpTool {
+  server: string;
+  tool: string;
+}
+
+type McpToolRequest = { tool: McpTool; reasonCode?: never } | { tool?: McpTool; reasonCode: McpSkipReason };
+
+function mcpToolRequest(params: JsonObject): McpToolRequest {
   const meta = asObject(params._meta);
-  if (params.mode !== 'form' || meta?.codex_approval_kind !== 'mcp_tool_call') return undefined;
+  if (params.mode !== 'form' || meta?.codex_approval_kind !== 'mcp_tool_call') {
+    return { reasonCode: 'unsupported_mcp_request' };
+  }
+  const server = asString(params.serverName);
+  const name = asString(meta.tool_name);
+  const tool = server && name && isMcpToolKey(server + '/' + name) ? { server, tool: name } : undefined;
+  const annotations = asObject(meta.tool_annotations);
   const guardFlags = [meta.codex_requires_user_input, meta.codex_sensitive_action, meta.codex_strict_auto_review,
-    asObject(meta.tool_annotations)?.destructiveHint];
-  if (guardFlags.some(flag => flag != null && flag !== false)
-    || (meta.approvals_reviewer != null && meta.approvals_reviewer !== 'user')
-    || (meta.tool_annotations != null && !asObject(meta.tool_annotations))) return undefined;
+    annotations?.destructiveHint];
+  if (guardFlags.some(flag => flag != null && flag !== false)) return { tool, reasonCode: 'requires_user_confirmation' };
+  if (meta.approvals_reviewer != null && meta.approvals_reviewer !== 'user') {
+    return { tool, reasonCode: 'reviewer_not_user' };
+  }
   const schema = asObject(params.requestedSchema);
   const properties = asObject(schema?.properties);
-  if (schema?.type !== 'object' || !properties || Object.keys(properties).length
+  if ((meta.tool_annotations != null && !annotations) || schema?.type !== 'object'
+    || !properties || Object.keys(properties).length
     || !knownFields(schema, ['type', 'properties', 'required', 'additionalProperties'])
     || (schema.required != null && (!Array.isArray(schema.required) || schema.required.length !== 0))
-    || (schema.additionalProperties != null && schema.additionalProperties !== false)) return undefined;
-  const server = asString(params.serverName);
-  const tool = asString(meta.tool_name);
-  const name = /^[\w.-]+$/;
-  return server && tool && name.test(server) && name.test(tool) ? { server, tool } : undefined;
+    || (schema.additionalProperties != null && schema.additionalProperties !== false) || !tool) {
+    return { tool, reasonCode: 'unsupported_mcp_request' };
+  }
+  return { tool };
 }
 
 interface Scope {
@@ -151,7 +194,8 @@ export class ChatApprovals {
   private readonly answered = new Set<RequestId>();
   private tracking = true;
 
-  constructor(private readonly defaultLocal: () => boolean) {}
+  constructor(private readonly defaultLocal: () => boolean,
+    private readonly onMcpSkipped: (diagnostic: McpSkipDiagnostic) => void = () => {}) {}
 
   observeClient(message: JsonObject): boolean {
     const id = asId(message.id);
@@ -374,26 +418,34 @@ export class ChatApprovals {
 
   private observeRequest(method: string, requestId: RequestId, params: JsonObject,
     threadId: string | undefined, turnId: string | undefined): ChatApproval | undefined {
-    if (!threadId || !turnId || this.answered.has(requestId) || this.pending.has(requestId)) return undefined;
-    const turn = this.turns.get(turnKey(threadId, turnId));
-    const cwd = turn?.scope.cwd;
-    if (!cwd || turn?.scope.reviewer !== 'user' || turn.scope.local === false) return undefined;
-    if (params.environmentId != null ? params.environmentId !== 'local' : !(turn.scope.local ?? this.defaultLocal())) {
+    if (this.answered.has(requestId) || this.pending.has(requestId)) return undefined;
+    const isMcp = method === 'mcpServer/elicitation/request';
+    const turn = threadId && turnId ? this.turns.get(turnKey(threadId, turnId)) : undefined;
+    if (!threadId || !turnId || !turn?.scope.cwd) {
+      if (isMcp) this.onMcpSkipped({ reasonCode: 'turn_unverified' });
+      return undefined;
+    }
+    const { cwd, local, reviewer } = turn.scope;
+    const verifiedLocal = local !== false && (params.environmentId != null
+      ? params.environmentId === 'local'
+      : (local ?? this.defaultLocal()));
+    const mcp = isMcp && verifiedLocal ? mcpToolRequest(params) : undefined;
+    const mcpTool = mcp?.tool && mcp.tool.server + '/' + mcp.tool.tool;
+    const skipReason = reviewer !== 'user' ? 'reviewer_not_user'
+      : !verifiedLocal ? 'nonlocal_environment' : mcp?.reasonCode;
+    if (skipReason) {
+      if (isMcp) this.onMcpSkipped(mcpTool ? { reasonCode: skipReason, cwd, mcpTool } : { reasonCode: skipReason });
       return undefined;
     }
     const itemId = asString(params.itemId);
     let kind: ApprovalKind;
     let result: JsonObject = { decision: 'accept' };
     let content: JsonObject;
-    let mcpTool: string | undefined;
     const reason = asString(params.reason);
-    if (method === 'mcpServer/elicitation/request') {
-      const tool = mcpToolRequest(params);
-      if (!tool) return undefined;
+    if (mcp?.tool) {
       kind = 'mcp';
-      mcpTool = tool.server + '/' + tool.tool;
       result = { action: 'accept', content: null };
-      content = tool;
+      content = { ...mcp.tool };
     } else if (!itemId) {
       return undefined;
     } else if (method === 'item/commandExecution/requestApproval') {

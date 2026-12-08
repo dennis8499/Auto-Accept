@@ -24,6 +24,7 @@ function binlogReply(request) {
 
 async function startProvider() {
   const requests = [];
+  const mcpCalls = [];
   let sequence = 0;
   const server = http.createServer(async (request, response) => {
     if (request.method !== 'POST' || !['/v1/responses', '/mcp'].includes(request.url)) {
@@ -38,6 +39,7 @@ async function startProvider() {
         response.writeHead(202).end();
         return;
       }
+      if (body.method === 'tools/call') mcpCalls.push(body.params.name);
       const result = binlogReply(body);
       const payload = result ? { result } : { error: { code: -32601, message: 'Method or tool not found' } };
       response.writeHead(200, { 'content-type': 'application/json' })
@@ -93,6 +95,7 @@ async function startProvider() {
     url: address + '/v1',
     proxy: address,
     requests,
+    mcpCalls,
     dispose() { server.closeAllConnections(); server.close(); },
   };
 }
