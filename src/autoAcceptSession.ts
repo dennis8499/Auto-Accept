@@ -1,5 +1,6 @@
-import { ApprovalDetection, ApprovalPrompt, detectApproval } from './approvalPrompt';
+import type { ApprovalDetection, ApprovalPrompt } from './approvalPrompt';
 import { TerminalScreen } from './terminalScreen';
+import type { TerminalObservation } from './terminalCore';
 
 export interface Scheduler {
   set(callback: () => void, delay: number): unknown;
@@ -37,9 +38,14 @@ export class AutoAcceptSession {
   get blockedReason(): string | undefined { return this.failure; }
 
   write(chunk: string): void {
-    if (this.disposed || this.failure) return;
+    if (this.disposed) return;
     // Several completed frames may arrive in one chunk; retain their resolutions.
-    this.screen.write(chunk, () => this.evaluate());
+    try {
+      this.screen.write(chunk, () => this.evaluate());
+    } catch (error) {
+      this.fail('終端 WASM 執行失敗：' + String(error));
+      return;
+    }
     this.evaluate();
   }
 
@@ -54,24 +60,40 @@ export class AutoAcceptSession {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.armed = false;
     this.cancelPending();
     this.cancelDiagnostic();
     this.cancelAbsence();
+    try { this.screen.dispose(); } catch (error) {
+      // A trapped call can prevent the binding from releasing the Rust object.
+      this.failure ??= '釋放終端 WASM 失敗：' + String(error);
+    }
+  }
+
+  private inspect(): TerminalObservation | undefined {
+    if (this.disposed) return undefined;
+    let observation: TerminalObservation;
+    try {
+      observation = this.screen.inspect();
+    } catch (error) {
+      this.fail('終端 WASM 執行失敗：' + String(error));
+      return undefined;
+    }
+    if (observation.issue) {
+      this.fail(observation.issue);
+      return undefined;
+    }
+    return observation;
   }
 
   private evaluate(): void {
-    if (this.disposed || this.failure) return;
-    const snapshot = this.screen.snapshot();
-    if (snapshot.issue) {
-      this.fail(snapshot.issue);
-      return;
-    }
-    if (!snapshot.complete) return;
+    const snapshot = this.inspect();
+    if (!snapshot?.complete) return;
     const completedFrame = snapshot.frame !== this.lastFrame;
     this.lastFrame = snapshot.frame;
-    const detection = detectApproval(snapshot);
+    const detection = snapshot.detection;
     if (detection.prompt) {
       this.cancelDiagnostic();
       this.lastDiagnostic = undefined;
@@ -84,7 +106,7 @@ export class AutoAcceptSession {
     } else {
       this.cancelPending();
       // A blank or partially rebuilt frame cannot resolve an existing approval.
-      if (detection.state === 'other' && snapshot.lines.some(line => line.trim())) {
+      if (detection.state === 'other' && snapshot.hasText) {
         // Codex's completed synchronized frame is authoritative, even when the
         // next identical approval arrives before the unsynchronized grace period.
         if (completedFrame) {
@@ -93,11 +115,10 @@ export class AutoAcceptSession {
         }
         if (this.absence === undefined) this.absence = this.scheduler.set(() => {
           this.absence = undefined;
-          const current = this.screen.snapshot();
-          const resolved = detectApproval(current);
-          if (current.complete && resolved.state === 'other') {
+          const current = this.inspect();
+          if (current?.complete && current.detection.state === 'other') {
             this.handled = undefined;
-            if (!resolved.reason) this.lastDiagnostic = undefined;
+            if (!current.detection.reason) this.lastDiagnostic = undefined;
           }
         }, RESOLVED_DELAY_MS);
       } else if (detection.state === 'partial') this.cancelAbsence();
@@ -113,10 +134,10 @@ export class AutoAcceptSession {
     this.cancelDiagnostic();
     const handle = this.scheduler.set(() => {
       this.diagnostic = undefined;
-      if (this.disposed || this.failure || !this.armed) return;
-      const snapshot = this.screen.snapshot();
-      if (!snapshot.complete) return;
-      const current = detectApproval(snapshot);
+      if (!this.armed) return;
+      const snapshot = this.inspect();
+      if (!snapshot?.complete) return;
+      const current = snapshot.detection;
       if (!current.reason || `${current.reason}:${current.fingerprint ?? ''}` !== key) { this.evaluate(); return; }
       this.lastDiagnostic = key;
       this.report({ type: 'unsupported', reason: current.reason });
@@ -126,10 +147,10 @@ export class AutoAcceptSession {
 
   private confirm(expected: ApprovalPrompt): void {
     this.pending = undefined;
-    if (this.disposed || this.failure || !this.armed || this.handled === expected.fingerprint) return;
-    const snapshot = this.screen.snapshot();
-    if (!snapshot.complete) return;
-    const current = detectApproval(snapshot).prompt;
+    if (!this.armed || this.handled === expected.fingerprint) return;
+    const snapshot = this.inspect();
+    if (!snapshot?.complete) return;
+    const current = snapshot.detection.prompt;
     if (current?.fingerprint !== expected.fingerprint) { this.evaluate(); return; }
     // Latch before sending; synchronous repaint or send failure must never retry.
     this.handled = expected.fingerprint;
@@ -143,11 +164,9 @@ export class AutoAcceptSession {
   }
 
   private fail(reason: string, prompt?: ApprovalPrompt): void {
+    if (this.disposed) return;
     this.failure = reason;
-    this.armed = false;
-    this.cancelPending();
-    this.cancelDiagnostic();
-    this.cancelAbsence();
+    this.dispose();
     this.report({ type: 'error', reason, kind: prompt?.kind, content: prompt?.content });
   }
 

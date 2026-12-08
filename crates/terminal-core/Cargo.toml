@@ -1,0 +1,17 @@
+[package]
+name = "terminal-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+js-sys = { version = "0.3", default-features = false }
+unicode-general-category = "1.1"
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+lto = true

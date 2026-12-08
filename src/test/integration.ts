@@ -16,8 +16,12 @@ function quote(value: string): string { return "'" + value.replace(/'/g, "''") +
 function hasPrompt(text = ''): boolean {
   // Older ConPTY versions split text with cursor movements and erase sequences.
   const screen = new TerminalScreen();
-  screen.write(text);
-  return screen.snapshot().lines.some(line => line.includes('Press enter to confirm') || line.includes('enter to submit answer'));
+  try {
+    screen.write(text);
+    return screen.snapshot().lines.some(line => line.includes('Press enter to confirm') || line.includes('enter to submit answer'));
+  } finally {
+    screen.dispose();
+  }
 }
 
 function auditFiles(directory: string): string[] {

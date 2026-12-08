@@ -6,10 +6,10 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.3.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.4.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.3.vsix
+code --install-extension .\codex-auto-accept-0.2.4.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -112,10 +112,11 @@ Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat
 - **未知格式或快捷鍵：**目前支援英文核准介面與預設 `y` 快捷鍵；保留手動回答。
 - **選項未完整顯示：**若終端太小，Codex 可能裁掉拒絕選項。放大終端以顯示完整核准選單，或手動核准。
 - **輸出讀取或送出失敗：**該終端會自動切換 OFF。修正問題、重新執行 Codex 後再開啟。
+- **終端 WASM 載入或執行失敗**時，該終端會切換 OFF，可手動處理核准。從 Audit Log 查看原因，並重新安裝完整的 VSIX 或重新建置開發版本。
 
 ## 開發與測試
 
-建置工具需要 Node.js 22 以上。執行時沒有額外 npm 相依套件。
+開發需要 Node.js 22 以上、rustup 與 PATH 上的 `wasm-bindgen` CLI `0.2.130`。`rust-toolchain.toml` 指定 Rust `1.100.1` 與 `wasm32-unknown-unknown`，Cargo 依 `Cargo.lock` 建置。可下載預編譯的 CLI，或在 Rust 的原生建置工具就緒後執行 `cargo install wasm-bindgen-cli --version 0.2.130 --locked`。 [rustup 安裝](https://rustup.rs/) · [wasm-bindgen 0.2.130 下載](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.130)
 
 ```powershell
 npm ci --ignore-scripts
@@ -124,7 +125,7 @@ npm run package
 npm run verify:package
 ```
 
-`npm test` 使用 Node 內建測試器。按 F5 可以啟動擴充套件開發宿主；`npm run watch` 可持續編譯。
+`npm test` 使用 Node 內建測試器。F5 會建置 WASM 並啟動擴充套件開發宿主。`npm run watch` 會先建置 WASM，再持續編譯 TypeScript。修改 Rust 後可執行 `npm run build:wasm` 並重新載入開發宿主。VSIX 內含 WASM 核心、Node.js 載入程式與授權聲明。
 
 Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。預設使用 `26.1201.41126`。可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定 VS Code 執行檔和支援的官方擴充目錄。
 

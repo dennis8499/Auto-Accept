@@ -197,6 +197,94 @@ function host(t, options = {}) {
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('WASM preserves Unicode audit content after a split synchronized frame', async t => {
+  const h = host(t);
+  const current = execution();
+  const action = 'echo "中文 🧪 e\u0301 \ud800"';
+  const output = frame(approval('command', action));
+  const split = output.lastIndexOf('\x1b[?2026l') + 4;
+  h.start(current);
+  h.toggle();
+  current.write(output.slice(0, split));
+  await settle();
+  h.clock.advance(200);
+  assert.deepEqual(h.a.sends, []);
+
+  current.write(output.slice(split));
+  await settle();
+  h.clock.advance(120);
+  assert.deepEqual(h.a.sends, [['y', false]]);
+  assert.deepEqual(h.records('approval.sent').map(record => record.content), [
+    '  Would you like to run the following command?\n\n  Reason: requested operation\n\n  $ ' + action,
+  ]);
+  current.finish();
+});
+
+test('A WASM load failure disables the terminal and leaves Chat usable', async t => {
+  const bindings = require('../out/terminalCore');
+  t.mock.method(bindings, 'loadTerminalCore', () => { throw new Error('missing terminal_core_bg.wasm'); });
+  const h = host(t, { connectedChat: true });
+  const current = execution();
+  h.toggle();
+  assert.match(h.status.text, /CLI 等待.* · Chat OFF$/);
+  h.start(current);
+  assert.match(h.status.text, /CLI OFF · Chat OFF$/);
+  assert.match(h.records('watch.error')[0].reason, /終端 WASM 載入失敗.*missing terminal_core_bg\.wasm/);
+  assert.equal(h.records('watch.error').length, 1);
+  assert.equal(h.records('session.started').length, 0);
+  assert.deepEqual(h.a.sends, []);
+
+  const open = h.openMenu();
+  const menu = h.quickPicks.at(-1);
+  menu.choose(menu.items[1]);
+  await open;
+  assert.match(h.status.text, /CLI OFF · Chat ON$/);
+});
+
+test('A WASM trap during delayed confirmation cancels input and frees the engine', async t => {
+  const { TerminalEngine } = require('../out/wasm/terminal_core.js');
+  const original = TerminalEngine.prototype.inspect;
+  let trap = false;
+  t.mock.method(TerminalEngine.prototype, 'inspect', function () {
+    if (trap) throw new WebAssembly.RuntimeError('test trap');
+    return original.call(this);
+  });
+  const release = t.mock.method(TerminalEngine.prototype, 'free');
+  const h = host(t);
+  const current = execution();
+  h.start(current);
+  h.toggle();
+  current.write(frame(approval()));
+  await settle();
+  h.clock.advance(119);
+  trap = true;
+  h.clock.advance(1);
+
+  assert.match(h.status.text, /CLI OFF/);
+  assert.match(h.records('watch.error')[0].reason, /終端 WASM 執行失敗.*test trap/);
+  assert.equal(h.records('watch.error').length, 1);
+  assert.equal(h.records('session.stopped').length, 1);
+  assert.equal(release.mock.callCount(), 1);
+  h.clock.advance(300);
+  assert.deepEqual(h.a.sends, []);
+  assert.equal(h.records('approval.sent').length, 0);
+  current.finish();
+});
+
+test('A terminal parser limit stops processing later frames in the same chunk', async t => {
+  const h = host(t);
+  const current = execution();
+  h.start(current);
+  h.toggle();
+  current.write(frame('x'.repeat(4097)) + frame(approval()));
+  await settle();
+  h.clock.advance(300);
+  assert.match(h.status.text, /CLI OFF/);
+  assert.deepEqual(h.records('watch.error').map(record => record.reason), ['終端單行內容超過解析上限']);
+  assert.deepEqual(h.a.sends, []);
+  current.finish();
+});
+
 test('One status bar menu switches the current CLI terminal and Chat independently', async t => {
   const h = host(t, { connectedChat: true });
   const session = execution();

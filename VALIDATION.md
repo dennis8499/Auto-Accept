@@ -1,5 +1,17 @@
 # 驗證紀錄
 
+## 2026-12-08 終端核心 Rust + WASM
+
+版本 `0.2.4`。建置使用 Rust `1.100.1`、wasm-bindgen `0.2.130` 與 Node.js `24.21.0`，驗收平台為 Windows x64。
+
+- `npm test` 共 181 項通過，包含分段畫面中的 Unicode 日誌內容、WASM 載入失敗、確認計時器執行時的 WASM 錯誤與解析上限。
+- PowerShell 與 CMD 整合測試在 VS Code `1.149.0` 通過 48 項，在 `1.93.0` 分別通過 23 項與 28 項。終端整合使用現有的模擬 CLI。
+- 官方擴充 `26.1201.41126` 的 Chat 整合在 VS Code `1.149.0` 通過 7 項，包含設定、單次核准、多視窗隔離、程序清理及設定還原。測試使用隔離的 VS Code 設定檔及本機 Responses 測試服務。
+- `npm run package` 與 `npm run verify:package` 通過。候選 VSIX 已在隔離的 VS Code `1.149.0` 設定檔安裝並載入 WASM。回退套件為 `codex-auto-accept-0.2.3.vsix`。
+- 以相同終端資料比對遷移前後 4,683 次畫面快照及辨識，結果一致。每輪處理 8,400 個輸出區塊，7 輪的解析時間中位數由 253.9 ms 降至 173.5 ms。VSIX 由約 52 KiB 增至約 175 KiB。
+
+重播、終端整合及套件安裝結果收錄於 `.cache/wasm-migration`。
+
 ## 2026-12-04 官方 Codex Chat 單次核准
 
 版本 `0.2.0`，核准計畫 v2，Git 基準 `be91fd2`。兩輪獨立的程式碼與執行審查均完成，最終驗收通過 3／3 項。驗收環境使用 Windows x64、VS Code 1.149.0、官方擴充 26.1123.101703 及內附 App Server 0.173.0-alpha.4.1。

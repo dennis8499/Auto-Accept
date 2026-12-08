@@ -1,5 +1,7 @@
 .vscode/**
 src/**
+crates/**
+rust-toolchain.toml
 tsconfig.json
 node_modules/**
 .gitignore

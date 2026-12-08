@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { homedir } from 'node:os';
-import { AutoAcceptSession } from './autoAcceptSession';
+import { AutoAcceptSession, type SessionEvent } from './autoAcceptSession';
 import { identifyCodexCommand } from './codexCommand';
 import { AuditDetails, AuditLog } from './auditLog';
 import { activateChat, ChatControls, ChatStatus } from './chatExtension';
@@ -299,28 +299,33 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     let record: WatchedExecution;
-    const session = new AutoAcceptSession(
-      () => {
-        if (disposed || executions.get(terminal) !== record || !armedTerminals.has(terminal)) return false;
-        terminal.sendText('y', false);
-      },
-      event => {
-        if (disposed || executions.get(terminal) !== record) return;
-        if (event.type === 'accepted') {
-          audit.write('approval.sent', terminal, { sessionId: record.id, kind: event.kind, content: event.content });
-          setNote(terminal, '已送出單次核准，等待下一個操作。', false);
-        } else {
-          if (event.type === 'error') {
-            failWatching(terminal, event.reason, { kind: event.kind, content: event.content });
-            return;
-          }
-          // The session deduplicates per prompt, including later identical reasons.
-          notes.set(terminal, event.reason);
-          audit.write('approval.skipped', terminal, { sessionId: record.id, reason: event.reason }, 'warn');
+    const send = () => {
+      if (disposed || executions.get(terminal) !== record || !armedTerminals.has(terminal)) return false;
+      terminal.sendText('y', false);
+    };
+    const report = (event: SessionEvent) => {
+      if (disposed || executions.get(terminal) !== record) return;
+      if (event.type === 'accepted') {
+        audit.write('approval.sent', terminal, { sessionId: record.id, kind: event.kind, content: event.content });
+        setNote(terminal, '已送出單次核准，等待下一個操作。', false);
+      } else {
+        if (event.type === 'error') {
+          failWatching(terminal, event.reason, { kind: event.kind, content: event.content });
+          return;
         }
-        updateStatus();
-      },
-    );
+        // The session deduplicates per prompt, including later identical reasons.
+        notes.set(terminal, event.reason);
+        audit.write('approval.skipped', terminal, { sessionId: record.id, reason: event.reason }, 'warn');
+      }
+      updateStatus();
+    };
+    let session: AutoAcceptSession;
+    try {
+      session = new AutoAcceptSession(send, report);
+    } catch (error) {
+      failWatching(terminal, '終端 WASM 載入失敗：' + String(error), { sessionId });
+      return;
+    }
     record = { id: sessionId, execution, session };
     executions.set(terminal, record);
     setNote(terminal, '正在觀察 Codex ' + command.mode + ' 工作階段。', false);

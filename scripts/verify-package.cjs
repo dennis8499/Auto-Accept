@@ -43,13 +43,18 @@ assert.deepEqual(manifest.contributes.commands.map(command => command.command), 
   'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
 ]);
 for (const name of [
-  'extension', 'codexCommand', 'terminalScreen', 'approvalPrompt', 'autoAcceptSession', 'auditLog',
+  'extension', 'codexCommand', 'terminalScreen', 'terminalCore', 'approvalPrompt', 'autoAcceptSession', 'auditLog',
   'chatExtension', 'chatHost', 'chatInstall', 'chatIpc', 'chatProtocol', 'chatRelay',
 ]) {
   assert.ok(files.has('extension/out/' + name + '.js'), 'compiled ' + name);
   assert.ok(files.get('extension/out/' + name + '.js').equals(fs.readFileSync(path.join(root, 'out', name + '.js'))),
     'packaged module matches the local build: ' + name);
 }
+for (const name of ['terminal_core.js', 'terminal_core_bg.wasm', 'THIRD_PARTY_NOTICES.txt']) {
+  assert.ok(files.get('extension/out/wasm/' + name)?.equals(fs.readFileSync(path.join(root, 'out', 'wasm', name))),
+    'packaged WASM artifact matches the local build: ' + name);
+}
+assert.ok(WebAssembly.validate(files.get('extension/out/wasm/terminal_core_bg.wasm')), 'WASM module validates');
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('PowerShell 7'));
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('等待 Codex'));
 assert.ok(files.get('extension/readme.md').toString('utf8').includes('codexAutoAccept.startCmd'));
@@ -66,7 +71,8 @@ assert.ok(files.has('extension/UPSTREAM.md'));
 assert.equal(files.get('extension/LICENSE.txt').toString('utf8').replace(/\r\n/g, '\n'),
   fs.readFileSync(path.join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n'));
 for (const name of files.keys()) {
-  assert.ok(!/^extension\/(?:src|test|scripts|node_modules|\.cache|\.vscode-test|out\/test)\//.test(name), 'no development files: ' + name);
+  assert.ok(!/^extension\/(?:src|crates|test|scripts|node_modules|\.cache|\.vscode-test|out\/test)\//.test(name), 'no development files: ' + name);
+  assert.notEqual(name, 'extension/rust-toolchain.toml', 'no Rust toolchain configuration');
   assert.ok(!name.endsWith('.map'), 'no source maps: ' + name);
 }
 const vsixManifest = files.get('extension.vsixmanifest').toString('utf8');

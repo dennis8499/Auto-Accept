@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -68,8 +68,9 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./ && node scripts/build-chat-launcher.cjs",
-    "watch": "tsc -watch -p ./",
+    "build:wasm": "node scripts/build-wasm.cjs",
+    "compile": "npm run build:wasm && tsc -p ./ && node scripts/build-chat-launcher.cjs",
+    "watch": "npm run build:wasm && tsc -watch -p ./",
     "test": "npm run compile && node --test test/*.test.cjs",
     "test:integration": "npm run compile && node scripts/run-integration.cjs",
     "test:chat-integration": "npm run compile && node scripts/run-chat-integration.cjs",
