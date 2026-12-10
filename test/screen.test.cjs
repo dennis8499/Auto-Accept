@@ -26,6 +26,32 @@ test('split OSC and DCS strings are discarded', () => {
   screen.write(ESC + '\\ end');
   assert.deepEqual(screen.snapshot().lines, ['visible end']);
 });
+test('OSC accepts a bell terminator across chunks', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write('before' + ESC + ']0;window title');
+  assert.equal(screen.inspect().complete, false);
+  screen.write('\x07after');
+  assert.equal(screen.inspect().complete, true);
+  assert.deepEqual(screen.snapshot().lines, ['beforeafter']);
+});
+test('ignored control strings stay incomplete until a string terminator', t => {
+  const cases = [
+    ['DCS', ESC + 'Pq', '\\'], ['SOS', '\x98', '\\'], ['PM', '\x9e', '\\'], ['APC', '\x9f', '\x9c'],
+  ];
+  for (const [kind, start, terminator] of cases) {
+    const screen = new TerminalScreen();
+    t.after(() => screen.dispose());
+    screen.write('before' + start + 'metadata');
+    assert.equal(screen.inspect().complete, false, kind);
+    screen.write('\x07more metadata' + ESC);
+    assert.equal(screen.inspect().detection.state, 'partial', kind);
+    assert.deepEqual(screen.snapshot().lines, ['before'], kind);
+    screen.write(terminator + 'after');
+    assert.equal(screen.inspect().complete, true, kind);
+    assert.deepEqual(screen.snapshot().lines, ['beforeafter'], kind);
+  }
+});
 test('alternate screen restores the previous screen without retaining its card', () => {
   const screen = new TerminalScreen();
   screen.write('shell prompt');
@@ -48,6 +74,52 @@ test('insert and delete cells retain the visible line', () => {
   screen.write(ESC + '[2@xy');
   assert.deepEqual(screen.snapshot().lines, ['abxyef']);
 });
+test('overwriting or erasing either half clears a wide glyph', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  for (const [column, expected] of [[2, 'AY B'], [3, 'A YB']]) {
+    screen.write(frame('A界B') + ESC + `[1;${column}HY`);
+    assert.deepEqual(screen.snapshot().lines, [expected]);
+    screen.write(frame('A界B') + ESC + `[1;${column}H` + ESC + '[X');
+    assert.deepEqual(screen.snapshot().lines, ['A  B']);
+  }
+  screen.write(frame('界界Z') + ESC + '[1;2H新');
+  assert.deepEqual(screen.snapshot().lines, [' 新 Z']);
+});
+test('cell shifts preserve whole wide glyphs and clear cut glyphs', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write(frame('A界\u0301B') + ESC + '[1;2H' + ESC + '[@');
+  assert.deepEqual(screen.snapshot().lines, ['A 界\u0301B']);
+  screen.write(ESC + '[P');
+  assert.deepEqual(screen.snapshot().lines, ['A界\u0301B']);
+  screen.write(ESC + '[1;3H' + ESC + '[P');
+  assert.deepEqual(screen.snapshot().lines, ['A B']);
+  screen.write(frame('A界B') + ESC + '[1;3H' + ESC + '[@');
+  assert.deepEqual(screen.snapshot().lines, ['A   B']);
+  screen.write(frame('') + ESC + '[1;4095H界' + ESC + '[1;4095H' + ESC + '[@');
+  assert.equal(screen.inspect().hasText, false);
+});
+test('inspection scans the final 128 rows and preserves full snapshots', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write(approval() + ESC + '[129;1H ');
+  assert.equal(screen.inspect().detection.state, 'approval');
+  screen.write(ESC + '[130;1H ');
+  const snapshot = screen.snapshot();
+  assert.equal(snapshot.lines.length, 130);
+  assert.match(snapshot.lines[1], /Would you like to run the following command/);
+  assert.equal(screen.inspect().detection.state, 'other');
+  assert.deepEqual(screen.snapshot(), snapshot);
+});
+test('inspection sees visible text above a blank detection window', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write('earlier output' + ESC + '[200;1H \u00a0');
+  assert.equal(screen.inspect().hasText, true);
+  screen.write(ESC + '[H' + ESC + '[2K');
+  assert.equal(screen.inspect().hasText, false);
+});
 test('storage remains bounded during long output', () => {
   const screen = new TerminalScreen();
   for (let index = 0; index < 2000; index++) screen.write('line ' + index + '\r\n');
@@ -68,4 +140,23 @@ test('combining characters cannot grow a single cell without a bound', () => {
   screen.write('a' + '\u0301'.repeat(10000));
   assert.ok(screen.snapshot().issue);
   assert.ok(screen.snapshot().lines.join('').length <= 32);
+});
+test('combining marks can finish a wide glyph at the column limit', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write(ESC + '[1;4095H界');
+  screen.write('\u0301');
+  assert.equal(screen.inspect().complete, true);
+  assert.equal(screen.snapshot().lines[0].slice(-2), '界\u0301');
+  screen.write('x');
+  assert.equal(screen.inspect().complete, false);
+  assert.match(screen.inspect().issue, /單行內容超過解析上限/);
+});
+test('a wide glyph that would cross the column limit leaves the screen incomplete', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write('visible' + ESC + '[1;4096H界');
+  assert.equal(screen.inspect().complete, false);
+  assert.match(screen.inspect().issue, /單行內容超過解析上限/);
+  assert.deepEqual(screen.snapshot().lines, ['visible']);
 });

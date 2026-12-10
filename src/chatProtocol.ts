@@ -1,21 +1,9 @@
 import { win32 } from 'node:path';
 import type { ApprovalKind } from './approvalPrompt';
 
-export const LEGACY_IDE_VERSION = '26.1123.101703';
-export const CURRENT_IDE_VERSION = '26.1201.41126';
-const APP_SERVER_VERSIONS = new Map([
-  [LEGACY_IDE_VERSION, '0.173.0-alpha.4.1'],
-  [CURRENT_IDE_VERSION, '0.174.0-alpha.17'],
-]);
-
-export function chatVersions(ide: unknown): { ide: string; appServer: string } | undefined {
-  if (typeof ide !== 'string') return undefined;
-  const appServer = APP_SERVER_VERSIONS.get(ide);
-  return appServer ? { ide, appServer } : undefined;
-}
-
 export type JsonObject = Record<string, unknown>;
 export type RequestId = string | number;
+export type AppServerStatus = 'ready' | 'source_unverified' | 'protocol_unverified';
 
 export function asObject(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
@@ -42,9 +30,33 @@ export function localPath(value: unknown): string | undefined {
   return win32.normalize(name);
 }
 
+export function chatInitializeRequest(message: JsonObject): RequestId | undefined {
+  const client = asObject(asObject(message.params)?.clientInfo);
+  if (message.method === 'initialize' && asString(client?.name)) return asId(message.id);
+  return undefined;
+}
+
+export function chatInitializeResult(message: JsonObject, requestId: RequestId): { codexHome?: string } | undefined {
+  if (message.method !== undefined || message.id !== requestId || message.error != null) return undefined;
+  const result = asObject(message.result);
+  if (!result || !asString(result.userAgent)) return undefined;
+  if ([result.platformFamily, result.platformOs].some(platform => platform != null && platform !== 'windows')) return undefined;
+  const codexHome = localPath(result.codexHome);
+  if (result.codexHome != null && !codexHome) return undefined;
+  return { codexHome };
+}
+
 function knownFields(object: JsonObject, fields: string[]): boolean {
   return Object.keys(object).every(key => fields.includes(key));
 }
+
+const APPROVAL_SCOPE_FIELDS = ['threadId', 'turnId', 'itemId', 'environmentId', 'reason', 'startedAtMs'];
+const COMMAND_APPROVAL_FIELDS = [...APPROVAL_SCOPE_FIELDS, 'additionalPermissions', 'approvalId', 'availableDecisions',
+  'command', 'commandActions', 'cwd', 'kind', 'networkApprovalContext', 'proposedExecpolicyAmendment',
+  'proposedNetworkPolicyAmendments'];
+const FILE_APPROVAL_FIELDS = [...APPROVAL_SCOPE_FIELDS, 'grantRoot'];
+const PERMISSIONS_APPROVAL_FIELDS = [...APPROVAL_SCOPE_FIELDS, 'cwd', 'permissions'];
+const MCP_APPROVAL_FIELDS = ['threadId', 'turnId', 'environmentId', 'serverName', 'mode', 'message', 'requestedSchema', '_meta'];
 
 function requestedPermissions(value: unknown): JsonObject | undefined {
   const request = asObject(value);
@@ -85,6 +97,7 @@ export const MCP_SKIP_REASONS = {
   unsupported_mcp_request: '這筆 MCP 請求的格式不支援自動核准。',
   workspace_unverified: '無法確認這筆 MCP 請求屬於此視窗的工作區。',
   tool_not_allowlisted: '此工具未列入 codexAutoAccept.chat.allowedMcpTools。',
+  preset_unverified: '無法確認此回合正在使用建議的唯讀 MCP 工具。',
 } as const;
 
 export type McpSkipReason = keyof typeof MCP_SKIP_REASONS;
@@ -111,7 +124,8 @@ interface McpTool {
   tool: string;
 }
 
-type McpToolRequest = { tool: McpTool; reasonCode?: never } | { tool?: McpTool; reasonCode: McpSkipReason };
+type McpToolRequest = { tool: McpTool; presetEligible: boolean; reasonCode?: never }
+  | { tool?: McpTool; presetEligible?: never; reasonCode: McpSkipReason };
 
 function mcpToolRequest(params: JsonObject): McpToolRequest {
   const meta = asObject(params._meta);
@@ -130,14 +144,14 @@ function mcpToolRequest(params: JsonObject): McpToolRequest {
   }
   const schema = asObject(params.requestedSchema);
   const properties = asObject(schema?.properties);
-  if ((meta.tool_annotations != null && !annotations) || schema?.type !== 'object'
+  if (!knownFields(params, MCP_APPROVAL_FIELDS) || (meta.tool_annotations != null && !annotations) || schema?.type !== 'object'
     || !properties || Object.keys(properties).length
     || !knownFields(schema, ['type', 'properties', 'required', 'additionalProperties'])
     || (schema.required != null && (!Array.isArray(schema.required) || schema.required.length !== 0))
     || (schema.additionalProperties != null && schema.additionalProperties !== false) || !tool) {
     return { tool, reasonCode: 'unsupported_mcp_request' };
   }
-  return { tool };
+  return { tool, presetEligible: annotations?.readOnlyHint == null || annotations.readOnlyHint === true };
 }
 
 interface Scope {
@@ -176,6 +190,7 @@ export interface ChatApproval {
   content: string;
   result: JsonObject;
   mcpTool?: string;
+  mcpPresetEligible?: boolean;
 }
 
 function turnKey(threadId: string, turnId: string): string {
@@ -449,6 +464,7 @@ export class ChatApprovals {
     } else if (!itemId) {
       return undefined;
     } else if (method === 'item/commandExecution/requestApproval') {
+      if (!knownFields(params, COMMAND_APPROVAL_FIELDS)) return undefined;
       if (params.kind !== 'command' && params.kind !== 'writeStdin') return undefined;
       if (!Array.isArray(params.availableDecisions) || !params.availableDecisions.includes('accept')) return undefined;
       if (params.networkApprovalContext != null) {
@@ -464,9 +480,11 @@ export class ChatApprovals {
         content = { reason, command, cwd: actionCwd, additionalPermissions: params.additionalPermissions };
       }
     } else if (method === 'item/fileChange/requestApproval') {
+      if (!knownFields(params, FILE_APPROVAL_FIELDS)) return undefined;
       kind = 'edit';
       content = { reason, changes: turn.changes.get(itemId) };
     } else if (method === 'item/permissions/requestApproval') {
+      if (!knownFields(params, PERMISSIONS_APPROVAL_FIELDS)) return undefined;
       const permissions = requestedPermissions(params.permissions);
       if (!permissions || !localPath(params.cwd)) return undefined;
       kind = 'permissions';
@@ -475,7 +493,8 @@ export class ChatApprovals {
     } else {
       return undefined;
     }
-    const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result, mcpTool };
+    const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result,
+      mcpTool, mcpPresetEligible: mcp?.presetEligible };
     this.pending.set(requestId, approval);
     return approval;
   }

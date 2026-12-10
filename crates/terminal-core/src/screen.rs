@@ -3,13 +3,28 @@ use std::collections::BTreeMap;
 use std::mem;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
-type Cells = BTreeMap<usize, Vec<u16>>;
+type Cells = BTreeMap<usize, Cell>;
 type Rows = BTreeMap<usize, Cells>;
 const MAX_ROWS: usize = 512;
 const MAX_COLUMNS: usize = 4096;
 const MAX_CELLS: usize = 65536;
 const MAX_SEQUENCE: usize = 1024;
 const MAX_CELL_UNITS: usize = 32;
+
+enum Cell {
+    Text(Vec<u16>),
+    Wide(Vec<u16>),
+    Continuation,
+}
+
+impl Cell {
+    fn units(&self) -> &[u16] {
+        match self {
+            Self::Text(units) | Self::Wide(units) => units,
+            Self::Continuation => &[],
+        }
+    }
+}
 
 #[derive(Default, Clone, Copy)]
 struct Cursor {
@@ -21,8 +36,10 @@ enum State {
     Text,
     Escape,
     Csi,
-    String,
-    StringEscape,
+    String {
+        bell_terminates: bool,
+        escaped: bool,
+    },
     Charset,
 }
 
@@ -80,17 +97,26 @@ impl Screen {
         matches!(self.state, State::Text) && !self.synchronized && self.issue.is_none()
     }
 
-    pub fn lines(&self) -> Vec<Vec<u16>> {
+    pub fn has_text(&self) -> bool {
+        self.rows
+            .values()
+            .flat_map(Cells::values)
+            .any(|cell| cell.units().iter().any(|&unit| !text::is_whitespace(unit)))
+    }
+
+    pub fn lines(&self, max_rows: usize) -> Vec<Vec<u16>> {
         let Some((&last_row, _)) = self.rows.last_key_value() else {
             return Vec::new();
         };
-        let mut lines = vec![Vec::new(); last_row + 1];
-        for (&row, cells) in &self.rows {
-            let line = &mut lines[row];
+        let end = last_row + 1;
+        let start = end.saturating_sub(max_rows);
+        let mut lines = vec![Vec::new(); end - start];
+        for (&row, cells) in self.rows.range(start..) {
+            let line = &mut lines[row - start];
             let mut next = 0;
-            for (&column, units) in cells {
+            for (&column, cell) in cells {
                 line.extend(std::iter::repeat_n(0x20, column - next));
-                line.extend_from_slice(units);
+                line.extend_from_slice(cell.units());
                 next = column + 1;
             }
             line.truncate(text::trim_end(line).len());
@@ -117,23 +143,27 @@ impl Screen {
                     self.issue = Some("ANSI 控制序列超過解析上限");
                 }
             }
-            State::String => match character {
-                '\u{07}' | '\u{9c}' => self.state = State::Text,
-                '\u{1b}' => self.state = State::StringEscape,
-                _ => {}
-            },
-            State::StringEscape => {
+            State::String {
+                bell_terminates,
+                escaped,
+            } => {
                 self.state = match character {
-                    '\\' | '\u{07}' => State::Text,
-                    '\u{1b}' => State::StringEscape,
-                    _ => State::String,
+                    '\u{9c}' => State::Text,
+                    '\\' if escaped => State::Text,
+                    '\u{07}' if bell_terminates => State::Text,
+                    _ => State::String {
+                        bell_terminates,
+                        escaped: character == '\u{1b}',
+                    },
                 };
             }
             State::Charset => self.state = State::Text,
             State::Text => match character {
                 '\u{1b}' => self.state = State::Escape,
                 '\u{9b}' => self.start_csi(),
-                '\u{9d}' | '\u{90}' => self.state = State::String,
+                '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => {
+                    self.start_string(character == '\u{9d}')
+                }
                 '\r' => self.cursor.column = 0,
                 '\n' | '\u{0b}' | '\u{0c}' => self.line_feed(),
                 '\u{08}' => self.cursor.column = self.cursor.column.saturating_sub(1),
@@ -151,11 +181,18 @@ impl Screen {
         self.state = State::Csi;
     }
 
+    fn start_string(&mut self, bell_terminates: bool) {
+        self.state = State::String {
+            bell_terminates,
+            escaped: false,
+        };
+    }
+
     fn escape(&mut self, character: char) {
         self.state = State::Text;
         match character {
             '[' => self.start_csi(),
-            ']' | 'P' | 'X' | '^' | '_' => self.state = State::String,
+            ']' | 'P' | 'X' | '^' | '_' => self.start_string(character == ']'),
             '(' | ')' | '*' | '+' | '-' | '.' => self.state = State::Charset,
             '7' => self.saved_cursor = self.cursor,
             '8' => self.cursor = self.saved_cursor,
@@ -179,12 +216,9 @@ impl Screen {
 
     fn put(&mut self, character: char, units: &[u16]) {
         let Cursor { row, column } = self.cursor;
-        if column >= MAX_COLUMNS {
-            self.issue = Some("終端單行內容超過解析上限");
-            return;
-        }
-        let cells = self.rows.entry(row).or_default();
+        // A combining mark can finish the previous glyph at the column limit.
         if column > 0
+            && !character.is_ascii()
             && matches!(
                 get_general_category(character),
                 GeneralCategory::NonspacingMark
@@ -192,20 +226,36 @@ impl Screen {
                     | GeneralCategory::EnclosingMark
             )
         {
-            let cell = cells.entry(column - 1).or_default();
-            if cell.len() + units.len() > MAX_CELL_UNITS {
+            let cells = self.rows.entry(row).or_default();
+            let previous = column - 1;
+            let leading =
+                previous - usize::from(matches!(cells.get(&previous), Some(Cell::Continuation)));
+            let (Cell::Text(text) | Cell::Wide(text)) = cells
+                .entry(leading)
+                .or_insert_with(|| Cell::Text(Vec::new()))
+            else {
+                return;
+            };
+            if text.len() + units.len() > MAX_CELL_UNITS {
                 self.issue = Some("單一文字儲存格超過解析上限");
                 return;
             }
-            cell.extend_from_slice(units);
+            text.extend_from_slice(units);
             return;
         }
-        cells.insert(column, units.to_vec());
-        self.cursor.column += 1;
-        if is_wide(character) && self.cursor.column < MAX_COLUMNS {
-            cells.insert(self.cursor.column, Vec::new());
-            self.cursor.column += 1;
+        let width = 1 + usize::from(is_wide(character));
+        if column + width > MAX_COLUMNS {
+            self.issue = Some("終端單行內容超過解析上限");
+            return;
         }
+        let cells = self.rows.entry(row).or_default();
+        if width == 2 {
+            overwrite_cell(cells, column, Cell::Wide(units.to_vec()));
+            overwrite_cell(cells, column + 1, Cell::Continuation);
+        } else {
+            overwrite_cell(cells, column, Cell::Text(units.to_vec()));
+        }
+        self.cursor.column += width;
     }
 
     fn line_feed(&mut self) {
@@ -346,6 +396,8 @@ impl Screen {
 
     fn erase_cells(&mut self, from: usize, to: usize) {
         if let Some(cells) = self.rows.get_mut(&self.cursor.row) {
+            let from = from - usize::from(matches!(cells.get(&from), Some(Cell::Continuation)));
+            let to = to + usize::from(matches!(cells.get(&to), Some(Cell::Wide(_))));
             cells.retain(|&column, _| column < from || column > to);
             if cells.is_empty() {
                 self.rows.remove(&self.cursor.row);
@@ -356,14 +408,24 @@ impl Screen {
     fn shift_cells(&mut self, amount: isize) {
         if let Some(cells) = self.rows.get_mut(&self.cursor.row) {
             let cursor_column = self.cursor.column;
-            for (column, units) in mem::take(cells) {
-                if column < cursor_column {
-                    cells.insert(column, units);
-                } else if let Some(destination) = column
-                    .checked_add_signed(amount)
-                    .filter(|&column| (cursor_column..MAX_COLUMNS).contains(&column))
-                {
-                    cells.insert(destination, units);
+            for (column, cell) in mem::take(cells) {
+                let width = match cell {
+                    Cell::Text(_) => 1,
+                    Cell::Wide(_) => 2,
+                    Cell::Continuation => continue,
+                };
+                let destination = if column < cursor_column {
+                    (column + width <= cursor_column).then_some(column)
+                } else {
+                    column
+                        .checked_add_signed(amount)
+                        .filter(|&column| (cursor_column..=MAX_COLUMNS - width).contains(&column))
+                };
+                if let Some(destination) = destination {
+                    cells.insert(destination, cell);
+                    if width == 2 {
+                        cells.insert(destination + 1, Cell::Continuation);
+                    }
                 }
             }
         }
@@ -384,6 +446,15 @@ impl Screen {
             }
         });
     }
+}
+
+fn overwrite_cell(cells: &mut Cells, column: usize, cell: Cell) {
+    let companion = match cells.insert(column, cell) {
+        Some(Cell::Wide(_)) => column + 1,
+        Some(Cell::Continuation) => column - 1,
+        _ => return,
+    };
+    cells.remove(&companion);
 }
 
 fn parameter(units: &[u16]) -> usize {

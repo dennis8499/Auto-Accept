@@ -5,7 +5,6 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { AutoAcceptSession } = require('../out/autoAcceptSession');
-const { CURRENT_IDE_VERSION } = require('../out/chatProtocol');
 const { Clock, approval, frame } = require('./helpers.cjs');
 
 function emitter() {
@@ -165,6 +164,7 @@ function host(t, options = {}) {
           const toggle = api.commands.registerCommand('codexAutoAccept.toggleChat', () => { active = !active; change(); });
           return {
             getStatus: () => ({ label: active ? 'ON' : 'OFF', detail: 'Chat 已連線。', active, canRestore: true, action: 'toggle' }),
+            manageMcpTools: () => api.commands.executeCommand('codexAutoAccept.manageMcpTools'),
             dispose: () => toggle.dispose(),
           };
         },
@@ -296,7 +296,7 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   const openChat = h.openMenu();
   const chatMenu = h.quickPicks.at(-1);
   assert.deepEqual(Array.from(chatMenu.items, item => item.label), [
-    'Codex CLI', 'Codex Chat', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
+    'Codex CLI', 'Codex Chat', '管理 MCP 自動核准', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
   ]);
   chatMenu.choose(chatMenu.items[1]);
   await openChat;
@@ -311,6 +311,16 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   assert.deepEqual(h.invokedCommands, [['codexAutoAccept.toggleChat']]);
   assert.equal(h.records('autoAccept.enabled').length, 1);
   session.finish();
+});
+
+test('The status menu opens MCP management without toggling Chat', async t => {
+  const h = host(t, { connectedChat: true });
+  const opened = h.openMenu();
+  const menu = h.quickPicks[0];
+  menu.choose(menu.items.find(item => item.label === '管理 MCP 自動核准'));
+  await opened;
+  assert.deepEqual(h.invokedCommands, [['codexAutoAccept.manageMcpTools']]);
+  assert.match(h.status.text, /Chat OFF$/);
 });
 
 test('Canceling the status menu or switching terminals before selection leaves both modes OFF', async t => {
@@ -344,11 +354,12 @@ test('The Chat menu updates when the official extension or CLI settings change',
     if (path.dirname(fs.realpathSync.native(base)) === scratch) fs.rmSync(base, { recursive: true, force: true });
   });
   const extensionPath = path.join(base, 'openai.chatgpt');
+  const version = '91.0.2';
   const bin = path.join(extensionPath, 'bin', 'windows-x86_64');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'codex.exe'), '');
   fs.writeFileSync(path.join(extensionPath, 'package.json'), JSON.stringify({
-    publisher: 'openai', name: 'chatgpt', version: CURRENT_IDE_VERSION,
+    publisher: 'openai', name: 'chatgpt', version,
   }));
   const chatSetup = { storage: path.join(base, 'storage'), settings: {} };
   const h = host(t, { chatSetup, folders: [{ uri: { scheme: 'file', fsPath: base } }] });
@@ -360,20 +371,20 @@ test('The Chat menu updates when the official extension or CLI settings change',
   await missing;
   assert.deepEqual(h.invokedCommands, [['workbench.extensions.search', '@id:openai.chatgpt']]);
 
-  chatSetup.extension = { packageJSON: { version: CURRENT_IDE_VERSION }, extensionPath };
+  chatSetup.extension = { packageJSON: { version }, extensionPath };
   h.events.extensions.fire();
   assert.match(h.status.text, /Chat 未設定$/);
-  assert.ok(h.status.tooltip.includes(CURRENT_IDE_VERSION));
+  assert.ok(h.status.tooltip.includes(version));
 
   chatSetup.settings['chatgpt.cliExecutable'] = 'C:\\custom\\codex.exe';
   h.events.configuration.fire({ affectsConfiguration: key => key === 'chatgpt.cliExecutable' });
   assert.match(h.status.text, /Chat 設定衝突$/);
   assert.match(h.status.tooltip, /chatgpt\.cliExecutable/);
 
-  chatSetup.extension.packageJSON.version = '99.0.0';
+  chatSetup.settings['chatgpt.cliExecutable'] = undefined;
+  fs.unlinkSync(path.join(bin, 'codex.exe'));
   h.events.extensions.fire();
-  assert.match(h.status.text, /Chat 版本不相容$/);
-  assert.match(h.status.tooltip, /99\.0\.0/);
+  assert.match(h.status.text, /Chat 找不到執行檔$/);
 });
 
 test('CMD command creates a transient Windows terminal with an unexpanded launcher path and defaults OFF', t => {

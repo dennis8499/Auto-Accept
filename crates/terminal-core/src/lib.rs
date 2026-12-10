@@ -28,22 +28,23 @@ impl TerminalEngine {
         self.offset = 0;
     }
 
+    /// Report whether a completed frame ended the chunk, or None if no frame completed.
     #[wasm_bindgen(js_name = advanceFrame)]
-    pub fn advance_frame(&mut self) -> bool {
+    pub fn advance_frame(&mut self) -> Option<bool> {
         let completed = self.screen.advance(&self.chunk, &mut self.offset);
-        if !completed {
+        let chunk_ended = self.offset == self.chunk.len();
+        if chunk_ended {
             self.chunk = Box::default();
             self.offset = 0;
         }
-        completed
+        completed.then_some(chunk_ended)
     }
 
     pub fn inspect(&self) -> Result<Object, JsValue> {
         let result = self.status()?;
         let (detection, has_text) = if self.screen.complete() {
-            let lines = self.screen.lines();
-            let has_text = lines.iter().any(|line| !line.is_empty());
-            (approval::detect(&lines), has_text)
+            let lines = self.screen.lines(approval::MAX_SCAN_ROWS);
+            (approval::detect(&lines), self.screen.has_text())
         } else {
             (
                 Detection::Partial {
@@ -61,7 +62,7 @@ impl TerminalEngine {
     pub fn snapshot(&self) -> Result<Object, JsValue> {
         let result = self.status()?;
         let lines = Array::new();
-        for line in self.screen.lines() {
+        for line in self.screen.lines(usize::MAX) {
             lines.push(&js_text(&line));
         }
         set(&result, "lines", lines)?;

@@ -8,7 +8,8 @@ export interface TerminalObservation extends Omit<ScreenSnapshot, 'lines'> {
 
 export interface TerminalEngine {
   beginChunk(chunk: Uint16Array): void;
-  advanceFrame(): boolean;
+  /** A completed frame returns whether it ended the chunk. */
+  advanceFrame(): boolean | undefined;
   snapshot(): ScreenSnapshot;
   inspect(): TerminalObservation;
   free(): void;

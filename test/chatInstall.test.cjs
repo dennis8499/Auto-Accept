@@ -4,9 +4,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { CLI_SETTING, LAUNCHER, configureChat, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
-const { CURRENT_IDE_VERSION, LEGACY_IDE_VERSION } = require('../out/chatProtocol');
 
-function fixture(t, initial = {}, version = CURRENT_IDE_VERSION) {
+function fixture(t, initial = {}, version = '91.0.2') {
   const scratch = fs.realpathSync.native(os.tmpdir());
   const base = fs.mkdtempSync(path.join(scratch, 'auto-accept-settings-'));
   t.after(() => {
@@ -28,7 +27,7 @@ function fixture(t, initial = {}, version = CURRENT_IDE_VERSION) {
   const build = path.join(base, 'build');
   const code = path.join(base, 'Code.exe');
   fs.mkdirSync(build);
-  for (const name of [LAUNCHER, 'chatInstall.js', 'chatIpc.js', 'chatProtocol.js', 'chatRelay.js']) {
+  for (const name of [LAUNCHER, 'chatInstall.js', 'chatIpc.js', 'chatMcp.js', 'chatProtocol.js', 'chatRelay.js']) {
     fs.writeFileSync(path.join(build, name), 'test resource');
   }
   fs.writeFileSync(code, '');
@@ -45,6 +44,13 @@ function fixture(t, initial = {}, version = CURRENT_IDE_VERSION) {
 }
 
 const windows = { skip: process.platform !== 'win32' };
+test('Chat configures an official bundle with an unfamiliar version', windows, async t => {
+  const f = fixture(t, {}, '99.2030.1');
+  const installation = await f.configure();
+  assert.equal(f.state.cli, installation.launcher);
+  assert.equal(installation.codexPath, f.official.executable);
+});
+
 test('Chat setup excludes the path from Sync before installing and restores the exact original value', windows, async t => {
   const f = fixture(t, { cli: null, sync: ['editor.fontSize'] });
   const installed = await f.configure();
@@ -120,17 +126,19 @@ test('Chat restore removes its original Sync exclusion after rebuilding a missin
 });
 
 test('Chat replaces an older relay even when the official Codex version is unchanged', windows, async t => {
-  for (const [name, bridgeRevision] of [['Unversioned relay', undefined], ['Revision 3 relay', 3]]) {
+  for (const [name, bridgeRevision] of [
+    ['Unversioned relay', undefined], ['Revision 3 relay', 3], ['Revision 4 relay', 4], ['Revision 5 relay', 5],
+  ]) {
     await t.test(name, async testContext => {
       const f = fixture(testContext, { cli: null, sync: ['editor.fontSize'] });
       const installed = await f.configure();
       const manifest = path.join(path.dirname(installed.launcher), 'bridge.json');
-      fs.writeFileSync(manifest, JSON.stringify({ ...installed, bridgeRevision }));
+      fs.writeFileSync(manifest, JSON.stringify({ ...installed, bridgeRevision, ideVersion: '91.0.2' }));
       fs.writeFileSync(path.join(path.dirname(installed.launcher), 'chatProtocol.js'), 'outdated relay');
 
       const repaired = await f.configure();
       assert.notEqual(repaired.launcher, installed.launcher);
-      assert.equal(repaired.bridgeRevision, 4);
+      assert.equal(repaired.bridgeRevision, 6);
       assert.equal(repaired.ideVersion, installed.ideVersion);
       assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
       assert.equal(await f.restore(), true);
@@ -140,42 +148,27 @@ test('Chat replaces an older relay even when the official Codex version is uncha
   }
 });
 
-test('Chat launches the verified bundled binary and leaves an unrecognized executable in pass through mode', windows, async t => {
+test('Chat discovers a bundled executable in the launcher path and uses the saved fallback in pass through mode', windows, async t => {
   const f = fixture(t);
   const installation = await f.configure();
   assert.deepEqual(relayBackend(installation, 'C:\\different;' + f.official.bin), {
-    executable: f.official.executable, versions: { ide: CURRENT_IDE_VERSION, appServer: '0.174.0-alpha.17' },
+    executable: f.official.executable, fromBundle: true,
   });
-  assert.deepEqual(relayBackend(installation, 'C:\\different'), {
-    executable: installation.codexPath,
-  });
-  const future = f.addBundle('99.0.0');
-  assert.deepEqual(relayBackend(installation, future.bin), { executable: future.executable });
-  await assert.rejects(() => f.configure(future.directory), /支援的 VS Code/);
-  assert.equal(f.state.cli, installation.launcher);
-  assert.equal(f.writes.length, 2);
+  const other = fixture(t);
+  for (const launchPath of ['C:\\different', other.official.bin]) {
+    assert.deepEqual(relayBackend(installation, launchPath), { executable: installation.codexPath, fromBundle: false });
+  }
 });
 
-test('Chat repairs a legacy bridge for the upgraded Codex and restores the original settings', windows, async t => {
-  const f = fixture(t, { cli: null, sync: ['editor.fontSize'] }, LEGACY_IDE_VERSION);
-  const original = await f.configure();
-  const manifest = path.join(path.dirname(original.launcher), 'bridge.json');
-  const { ideVersion, ...legacy } = original;
-  assert.equal(ideVersion, LEGACY_IDE_VERSION);
-  fs.writeFileSync(manifest, JSON.stringify(legacy));
-
-  assert.equal((await f.configure()).launcher, original.launcher);
-  assert.deepEqual(relayBackend(ownedBridge(f.storage, f.state.cli), f.official.bin), {
-    executable: f.official.executable, versions: { ide: LEGACY_IDE_VERSION, appServer: '0.173.0-alpha.4.1' },
-  });
-
-  const updated = f.addBundle(CURRENT_IDE_VERSION);
-  assert.deepEqual(relayBackend(ownedBridge(f.storage, f.state.cli), updated.bin), { executable: updated.executable });
-  const repaired = await f.configure(updated.directory);
-  assert.notEqual(repaired.launcher, original.launcher);
-  assert.equal(repaired.codexPath, updated.executable);
-  assert.equal(repaired.ideVersion, CURRENT_IDE_VERSION);
-  assert.equal(f.state.cli, repaired.launcher);
+test('Chat reuses the same launcher after an official bundle update and restores the original settings', windows, async t => {
+  const f = fixture(t, { cli: null, sync: ['editor.fontSize'] });
+  const installed = await f.configure();
+  const updated = f.addBundle('99.2030.1');
+  fs.unlinkSync(f.official.executable);
+  assert.deepEqual(relayBackend(installed, updated.bin), { executable: updated.executable, fromBundle: true });
+  assert.equal(relayBackend(installed, 'C:\\different'), undefined);
+  assert.equal((await f.configure(updated.directory)).launcher, installed.launcher);
+  assert.equal(f.writes.length, 2);
   assert.deepEqual(f.state.sync, ['editor.fontSize', CLI_SETTING]);
   assert.equal(await f.restore(), true);
   assert.equal(f.state.cli, null);

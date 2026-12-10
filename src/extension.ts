@@ -123,6 +123,7 @@ export function activate(context: vscode.ExtensionContext): void {
       };
     }
     const items = [cliItem, chatItem];
+    if (chat) items.push({ label: '管理 MCP 自動核准', run: () => chat?.manageMcpTools() });
     if (process.platform === 'win32' && available) items.push({ label: '以 CMD 啟動 Codex', run: startCmd });
     if (codexChat.canRestore) items.push({ label: '還原 Codex Chat 設定',
       run: () => vscode.commands.executeCommand('codexAutoAccept.restoreChat') });

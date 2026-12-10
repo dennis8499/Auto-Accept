@@ -41,11 +41,11 @@ assert.deepEqual(manifest.contributes.commands, localManifest.contributes.comman
 assert.deepEqual(manifest.contributes.configuration, localManifest.contributes.configuration);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
   'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
-  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
+  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat', 'codexAutoAccept.manageMcpTools',
 ]);
 for (const name of [
   'extension', 'codexCommand', 'terminalScreen', 'terminalCore', 'approvalPrompt', 'autoAcceptSession', 'auditLog',
-  'chatExtension', 'chatHost', 'chatInstall', 'chatIpc', 'chatProtocol', 'chatRelay',
+  'chatExtension', 'chatHost', 'chatInstall', 'chatIpc', 'chatMcp', 'chatMcpMenu', 'chatProtocol', 'chatRelay',
 ]) {
   assert.ok(files.has('extension/out/' + name + '.js'), 'compiled ' + name);
   assert.ok(files.get('extension/out/' + name + '.js').equals(fs.readFileSync(path.join(root, 'out', name + '.js'))),

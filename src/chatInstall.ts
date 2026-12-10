@@ -2,13 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import * as path from 'node:path';
-import { asObject, chatVersions, JsonObject, LEGACY_IDE_VERSION } from './chatProtocol';
+import { asObject, JsonObject } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
-const BRIDGE_REVISION = 4;
+const BRIDGE_REVISION = 6;
 export const LAUNCHER = 'chat-launcher.exe';
 export const CLI_SETTING = 'chatgpt.cliExecutable';
-const BRIDGE_FILES = [LAUNCHER, 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js'];
+const BRIDGE_FILES = [LAUNCHER, 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js', 'chatMcp.js'];
 
 export interface ChatInstall {
   launcher: string;
@@ -16,7 +16,6 @@ export interface ChatInstall {
   codePath: string;
   codexPath: string;
   extensionsRoot: string;
-  ideVersion?: string;
   bridgeRevision?: number;
   previousCli: null | undefined;
   addedSyncExclusion: boolean;
@@ -42,14 +41,13 @@ export function readBridge(directory: string): ChatInstall | undefined {
     const value = data[name];
     if (typeof value !== 'string' || !path.isAbsolute(value)) return undefined;
   }
-  if (data.ideVersion !== undefined && typeof data.ideVersion !== 'string') return undefined;
   if (data.bridgeRevision !== undefined && !Number.isSafeInteger(data.bridgeRevision)) return undefined;
   if (data.previousCli !== null && data.previousCli !== undefined) return undefined;
   if (typeof data.addedSyncExclusion !== 'boolean' || typeof data.previousSyncUnset !== 'boolean') return undefined;
   return data as unknown as ChatInstall;
 }
 
-function equalPath(first: string, second: string): boolean {
+export function equalPath(first: string, second: string): boolean {
   return path.normalize(first).toLowerCase() === path.normalize(second).toLowerCase();
 }
 
@@ -79,31 +77,26 @@ export function bundledCodex(extensionDirectory: string): BundledCodex | undefin
   }
 }
 
-function matchesBundle(installation: ChatInstall, bundled: BundledCodex): boolean {
-  return (installation.ideVersion ?? LEGACY_IDE_VERSION) === bundled.version
-    && equalPath(installation.codexPath, bundled.executable)
-    && equalPath(installation.extensionsRoot, bundled.extensionsRoot);
-}
-
 export function bridgeMatches(installation: ChatInstall, bundled: BundledCodex, codePath: string): boolean {
-  return installation.bridgeRevision === BRIDGE_REVISION && matchesBundle(installation, bundled)
+  return installation.bridgeRevision === BRIDGE_REVISION && equalPath(installation.extensionsRoot, bundled.extensionsRoot)
     && equalPath(installation.codePath, codePath)
     && BRIDGE_FILES.every(file => existsSync(path.join(path.dirname(installation.launcher), file)));
 }
 
 export function relayBackend(installation: ChatInstall, inheritedPath: string | undefined):
-  { executable: string; versions?: ReturnType<typeof chatVersions> } | undefined {
-  const last = inheritedPath?.split(path.delimiter).pop();
-  if (last && path.isAbsolute(last)) {
-    const root = path.dirname(path.dirname(last));
+  { executable: string; fromBundle: boolean } | undefined {
+  // The IDE appends its bundled CLI directory to PATH.
+  for (const directory of inheritedPath?.split(path.delimiter).reverse() ?? []) {
+    if (!path.isAbsolute(directory)) continue;
+    const root = path.dirname(path.dirname(directory));
+    if (!equalPath(path.dirname(root), installation.extensionsRoot)) continue;
     const bundled = bundledCodex(root);
     if (bundled && equalPath(bundled.extensionsRoot, installation.extensionsRoot)
-      && equalPath(last, path.dirname(bundled.executable))) {
-      const versions = matchesBundle(installation, bundled) ? chatVersions(bundled.version) : undefined;
-      return versions ? { executable: bundled.executable, versions } : { executable: bundled.executable };
+      && equalPath(directory, path.dirname(bundled.executable))) {
+      return { executable: bundled.executable, fromBundle: true };
     }
   }
-  if (existsSync(installation.codexPath)) return { executable: installation.codexPath };
+  if (existsSync(installation.codexPath)) return { executable: installation.codexPath, fromBundle: false };
   return undefined;
 }
 
@@ -148,8 +141,8 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
     const conflict = chatSettingsConflict(currentCli, owned, previousSync);
     if (conflict) throw new Error(conflict);
     const bundled = bundledCodex(officialDirectory);
-    if (!bundled || !chatVersions(bundled.version) || !existsSync(codePath)) {
-      throw new Error('請使用支援的 VS Code Desktop 與 Codex 擴充套件版本。');
+    if (!bundled || !existsSync(codePath)) {
+      throw new Error('找不到 VS Code Desktop 或官方擴充套件內附的 Windows x64 Codex。');
     }
     if (owned && previousSync?.includes(CLI_SETTING) && bridgeMatches(owned, bundled, codePath)) return owned;
     const previousCli = owned ? owned.previousCli : currentCli === null ? null : undefined;
@@ -162,7 +155,6 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
       codePath,
       codexPath: bundled.executable,
       extensionsRoot: bundled.extensionsRoot,
-      ideVersion: bundled.version,
       bridgeRevision: BRIDGE_REVISION,
       previousCli,
       addedSyncExclusion: needsSyncWrite || owned?.addedSyncExclusion === true,

@@ -10,10 +10,17 @@ export interface ScreenSnapshot {
 export class TerminalScreen {
   private engine: TerminalEngine | undefined = new (loadTerminalCore().TerminalEngine)();
 
-  write(chunk: string, onFrame?: () => void): void {
+  /** Return whether the chunk ended on a completed synchronized frame. */
+  write(chunk: string, onFrame?: () => void): boolean {
     this.engine?.beginChunk(utf16(chunk));
     // The Rust call returns before the callback can inspect or dispose the engine.
-    while (this.engine?.advanceFrame()) onFrame?.();
+    while (this.engine) {
+      const chunkEnded = this.engine.advanceFrame();
+      if (chunkEnded === undefined) break;
+      onFrame?.();
+      if (chunkEnded) return true;
+    }
+    return false;
   }
 
   snapshot(): ScreenSnapshot { return this.liveEngine.snapshot(); }

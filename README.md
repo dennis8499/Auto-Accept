@@ -6,10 +6,10 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.5.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.6.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.5.vsix
+code --install-extension .\codex-auto-accept-0.2.6.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -50,25 +50,22 @@ code --install-extension .\codex-auto-accept-0.2.5.vsix
 
 ### 使用官方 Codex Chat（Windows x64）
 
-Chat 功能使用目前 VS Code 視窗內的官方擴充套件 `openai.chatgpt` 及其內附 Codex。驗收環境為 Windows x64 的 VS Code `1.149.0`。
-
-| 官方擴充套件 | 內附 App Server |
-| --- | --- |
-| `26.1201.41126` | `0.174.0-alpha.17` |
-| `26.1123.101703` | `0.173.0-alpha.4.1` |
+Chat 功能使用目前 VS Code 視窗內的官方擴充套件 `openai.chatgpt` 及其內附 Codex。轉接器會核對本機執行檔與 App Server 握手，再依各筆請求的核准格式處理。官方擴充套件在同一個安裝目錄更新後，可沿用轉接器。新連線會從 **OFF** 開始。
 
 1. 開啟受信任的本機資料夾。從狀態列選單選取 **Codex Chat · 未設定**（或 **需修復**），再重新載入 VS Code。也可執行 `codexAutoAccept.configureChat`。
 2. 開啟官方 Codex 側邊欄。從狀態列選單選取 **Codex Chat · OFF**，或執行 `codexAutoAccept.toggleChat`。ON 表示目前視窗所開工作區的本機對話可自動送出單次同意。
 3. 從同一個選單再次選取 **Codex Chat** 即可關閉。視窗重新載入、轉接器斷線或工作區變動時會關閉自動核准。
 4. 要復原啟動方式，從狀態列選單選取 **還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
 
-**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**版本不相容**會顯示偵測到的版本。更新到支援版本後，選單如顯示 **需修復**，請選取該項更新轉接器。
+**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後如顯示 **需修復**，請選取該項更新本機轉接器。
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 
-Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP 資料填寫表單、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端與 WSL 對話走官方的核准流程。官方版本更新後，若相容性未確認，請依側邊欄提示手動核准。
+Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP 資料填寫表單、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
 
-在這台電腦的 VS Code 使用者設定中，用 `codexAutoAccept.chat.allowedMcpTools` 指定可自動核准的 MCP 工具，格式為 `伺服器/工具`，例如 `["binding/binlog_evaluations"]`。清單預設為空。**Chat ON** 時會對清單內可辨識的工具核准送出單次 **Allow**。變更清單後，從狀態列重新開啟 Chat 自動核准即可套用。
+開啟狀態列選單的 **管理 MCP 自動核准**，可查看 Codex 已設定的伺服器與 Chat 回報的可用工具。擴充套件啟用時會在受信任的本機工作區盤點設定，包括 Plugin 提供的 MCP。Chat 連線後可重新掃描或勾選合格的唯讀工具。工具盤點介面不可用時，其他可辨識的 Chat 核准仍可運作。
+
+尚未儲存使用者清單的受信任工作區，預設涵蓋七項 `binlog` 唯讀查詢，包括概覽、錯誤、警告、評估、專案、屬性和診斷。每次核准時都會核對官方 Plugin 來源和目前回合的本機連線。可用 `codexAutoAccept.chat.allowedMcpTools` 指定自己的清單，格式為 `伺服器/工具`，例如 `["binlog/binlog_evaluations"]`。已儲存的清單優先。可在選單選擇 **所有 MCP 工具改為手動核准**，儲存空清單。**Chat ON** 時，符合現有核准條件的工具可收到單次 **Allow**。變更清單後請從狀態列重新開啟 Chat 自動核准。
 
 ## 接受的提示
 
@@ -100,7 +97,7 @@ Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及
 
 Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。MCP 工具核准記錄 `kind: "mcp"`，`content` 包含伺服器及工具名稱。
 
-**Chat ON** 時，如果轉接器略過原生 MCP 請求，查看 `source: "chat"`、`kind: "mcp"` 的 `approval.skipped`。`reason` 和 `reasonCode` 會指出原因，`mcpTool` 會在可驗證此視窗工作區及工具名稱時提供完整的 `伺服器/工具`。若原因是 `tool_not_allowlisted`，可以將信任工具的 `mcpTool` 值加入 VS Code 使用者設定的 `codexAutoAccept.chat.allowedMcpTools`，再重新開啟 Chat 自動核准。上方的 `binding/binlog_evaluations` 是測試工具名稱，設定時請使用實測紀錄中的值。
+**Chat ON** 時，如果轉接器略過原生 MCP 請求，查看 `source: "chat"`、`kind: "mcp"` 的 `approval.skipped`。`reason` 和 `reasonCode` 會指出原因，`mcpTool` 會在可驗證此視窗工作區及工具名稱時提供完整的 `伺服器/工具`。若原因是 `tool_not_allowlisted`，可從 **管理 MCP 自動核准** 選取工具，或在使用者設定中使用實測紀錄中的 `mcpTool` 值，再重新開啟 Chat 自動核准。
 
 日誌檔案由 VS Code 保存及清理。可在命令選單執行 **Developer: Open Logs Folder**，於目前或過去工作階段的 `window*/exthost` 下尋找 `Codex Auto-Accept.log`（檔名前可能有編號）。重新開啟 VS Code 後，Output 顯示新的工作階段；舊紀錄從日誌資料夾查看，保存期限依 VS Code 原生清理規則。同一提示重繪不會重複記錄核准或相同診斷；一般重繪途中短暫不完整的畫面會等穩定後才記錄。
 
@@ -129,7 +126,7 @@ npm run verify:package
 
 `npm test` 使用 Node 內建測試器。F5 會建置 WASM 並啟動擴充套件開發宿主。`npm run watch` 會先建置 WASM，再持續編譯 TypeScript。修改 Rust 後可執行 `npm run build:wasm` 並重新載入開發宿主。VSIX 內含 WASM 核心、Node.js 載入程式與授權聲明。
 
-Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。預設使用 `26.1201.41126`。可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定 VS Code 執行檔和支援的官方擴充目錄。
+Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。預設會尋找本機 VS Code 已登錄的官方擴充套件。可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 分別指定 VS Code 執行檔和要測試的官方擴充目錄。
 
 Windows 的 CMD 與 PowerShell 終端整合測試使用獨立 VS Code 使用者資料與擴充套件目錄，不變更日常使用的設定：
 

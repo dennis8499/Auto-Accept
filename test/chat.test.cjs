@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createConnection } = require('node:net');
 const { Readable, Writable } = require('node:stream');
 const { setTimeout: delay } = require('node:timers/promises');
-const { ChatApprovals } = require('../out/chatProtocol');
+const { ChatApprovals, chatInitializeRequest, chatInitializeResult } = require('../out/chatProtocol');
 const { ChatHost, workspaceContains } = require('../out/chatHost');
 const { ChatPeer, authenticateChatPeer, chatPipe, MAX_FRAME_BYTES } = require('../out/chatIpc');
 const { RelayApprovals, forwardLines } = require('../out/chatRelay');
@@ -15,6 +15,7 @@ const cwd = 'C:\\fixture\\專案';
 const threadId = 'thread-1';
 const turnId = 'turn-1';
 const commandMethod = 'item/commandExecution/requestApproval';
+const codexExecutable = 'C:\\fixture\\extensions\\official\\bin\\windows-x86_64\\codex.exe';
 
 function startTurn(tracker, { clientId = 8, id = turnId, ...options } = {}) {
   tracker.observeClient({ id: clientId, method: 'turn/start', params: { threadId, ...options } });
@@ -50,6 +51,22 @@ function mcpRequest(id = 30, extra = {}) {
     requestedSchema: { type: 'object', properties: {} }, ...extra,
   } };
 }
+
+test('Chat recognizes a matching App Server handshake with independent client and server versions', () => {
+  const initialize = { method: 'initialize', id: 'fixture-init',
+    params: { clientInfo: { name: 'codex_vscode', title: 'Fixture editor', version: '99.2030.1' } } };
+  const result = { userAgent: 'fixture/108.7.40-dev', platformFamily: 'windows', platformOs: 'windows', codexHome: cwd };
+  const id = chatInitializeRequest(initialize);
+  assert.equal(id, initialize.id);
+  assert.deepEqual(chatInitializeResult({ id, result }, id), { codexHome: cwd });
+  assert.deepEqual(chatInitializeResult({ id, result: { userAgent: result.userAgent } }, id), { codexHome: undefined });
+  assert.equal(chatInitializeRequest({ ...initialize, params: {} }), undefined);
+  assert.equal(chatInitializeResult({ id: 'unrelated', result }, id), undefined);
+  assert.equal(chatInitializeResult({ id, result, error: { code: -32600 } }, id), undefined);
+  assert.equal(chatInitializeResult({ id, result: { ...result, platformOs: 'linux' } }, id), undefined);
+  assert.equal(chatInitializeResult({ id, result: { ...result, codexHome: '/remote/codex' } }, id), undefined);
+  assert.equal(chatInitializeResult({ id, result: {} }, id), undefined);
+});
 
 test('Chat classifies each supported approval and retains its actual operation', () => {
   const current = tracker();
@@ -98,6 +115,19 @@ test('Chat forwards managed checkpoints user input MCP and unknown permission pr
     assert.equal(current.observeServer(message), undefined);
   }
   assert.equal(tracker({ reviewer: 'autoReview' }).observeServer(request()), undefined);
+});
+
+test('Chat leaves approval requests with unfamiliar fields available for manual approval', () => {
+  const current = tracker();
+  for (const message of [
+    request(commandMethod, 25, { confirmationRequired: true }),
+    request('item/fileChange/requestApproval', 26, { confirmationRequired: true }),
+    request('item/permissions/requestApproval', 27, { cwd, permissions: { network: { enabled: true } }, confirmationRequired: true }),
+    mcpRequest(28, { confirmationRequired: true }),
+  ]) {
+    assert.equal(current.observeServer(message), undefined);
+    assert.equal(current.observeClient({ id: message.id, result: {} }), true);
+  }
 });
 
 test('Chat prepares a one-time Allow for a native MCP tool approval', () => {
@@ -277,6 +307,17 @@ test('Chat claims each server request once without swallowing an IDE request wit
   assert.equal(current.observeClient({ id: '17', result: {} }), true);
 });
 
+test('Chat suppresses late duplicate replies after recognizing an invalid protocol frame', () => {
+  const current = tracker();
+  const answered = current.observeServer(request());
+  const pending = current.observeServer(request(commandMethod, 18));
+  assert.equal(current.claim(answered), true);
+  current.stopTracking();
+  assert.equal(current.observeClient({ id: answered.requestId, result: { decision: 'accept' } }), false);
+  assert.equal(current.claim(pending), false);
+  assert.equal(current.observeClient({ id: pending.requestId, result: { decision: 'decline' } }), true);
+});
+
 test('Chat cancels pending writes when manual replies or turn resolution arrive first', () => {
   const current = tracker();
   const manual = current.observeServer(request());
@@ -392,6 +433,218 @@ async function waitUntil(check) {
   assert.fail('Chat state did not converge');
 }
 
+test('Chat verifies the active bundle and starts OFF again after an executable update',
+  { skip: process.platform !== 'win32' }, async t => {
+    const secret = 'ed'.repeat(32);
+    const pid = process.pid + 1001100;
+    const audits = [];
+    const host = new ChatHost(secret, pid, codexExecutable, directory => directory === cwd,
+      () => {}, entry => audits.push(entry), () => assert.fail('Test pipe did not start'));
+    t.after(() => host.dispose());
+
+    function attach(executable, status = 'ready') {
+      const socket = createConnection(chatPipe(pid));
+      const peer = new ChatPeer(socket);
+      const current = tracker();
+      const writes = [];
+      const control = new RelayApprovals(current, message => peer.send(message), (reply, done) => {
+        writes.push(reply);
+        done();
+      }, () => true);
+      const closed = new Promise(resolve => peer.onClose(resolve));
+      peer.onClose(() => control.close());
+      t.after(() => peer.close());
+      socket.once('connect', () => authenticateChatPeer(peer, secret, 'relay', () => {
+        peer.receive = message => {
+          if (message.type === 'mcpInventoryRequest') {
+            peer.send({ type: 'mcpInventoryResult', requestId: message.requestId });
+          } else control.receive(message);
+        };
+        peer.send({ type: 'appServer', executable, status });
+      }));
+      return { peer, writes, closed, propose: id => control.consider(current.observeServer(request(commandMethod, id))) };
+    }
+
+    const mismatched = attach('C:\\different\\codex.exe');
+    await waitUntil(() => host.sessionIssue === 'source_unverified');
+    host.toggle();
+    assert.equal(host.active, false);
+    assert.equal(host.connected, false);
+    mismatched.peer.close();
+    await mismatched.closed;
+
+    const incompatible = attach(codexExecutable, 'protocol_unverified');
+    await waitUntil(() => host.sessionIssue === 'protocol_unverified');
+    assert.equal(host.connected, false);
+    incompatible.peer.close();
+    await incompatible.closed;
+
+    const original = attach(codexExecutable);
+    await waitUntil(() => host.connected && !host.changing && !host.scanningMcp);
+    assert.deepEqual(host.mcpInventories, []);
+    assert.equal(host.active, false);
+    host.toggle();
+    await waitUntil(() => host.active);
+    original.propose(17);
+    await waitUntil(() => audits.length === 1);
+    assert.deepEqual(original.writes, [{ id: 17, result: { decision: 'accept' } }]);
+
+    const updatedExecutable = codexExecutable.replace('official', 'updated-official');
+    host.setCodexExecutable(updatedExecutable);
+    assert.equal(host.active, false);
+    assert.equal(host.connected, false);
+    original.propose(18);
+    await original.closed;
+    assert.equal(original.writes.length, 1);
+
+    const updated = attach(updatedExecutable);
+    await waitUntil(() => host.connected && !host.changing);
+    updated.propose(19);
+    assert.equal(host.active, false);
+    assert.deepEqual(updated.writes, []);
+    host.toggle();
+    await waitUntil(() => audits.length === 2);
+    assert.deepEqual(updated.writes, [{ id: 19, result: { decision: 'accept' } }]);
+  });
+
+test('MCP default approval requires a current ticket from the same live peer and workspace',
+  { skip: process.platform !== 'win32' }, async t => {
+    const secret = 'df'.repeat(32);
+    const pid = process.pid + 1001000;
+    const key = 'binlog/binlog_evaluations';
+    const inventory = [{ name: 'binlog', state: 'ready', binlogPlugin: true, runtimeConnected: false,
+      tools: [{ name: 'binlog_evaluations', selectable: true }] }];
+    const host = new ChatHost(secret, pid, codexExecutable, directory => directory === cwd, () => {}, () => {},
+      () => assert.fail('Test pipe did not start'), (tool, _directory, verified) => tool === key ? (verified ?? 'verify') : false);
+    t.after(() => host.dispose());
+
+    function attach() {
+      const socket = createConnection(chatPipe(pid));
+      const peer = new ChatPeer(socket);
+      const requests = [];
+      const permits = [];
+      const checks = [];
+      let generation;
+      socket.on('connect', () => authenticateChatPeer(peer, secret, 'relay', () => {
+        peer.receive = message => {
+          if (message.type === 'state') {
+            generation = message.generation;
+            peer.send({ type: 'ack', generation });
+          } else if (message.type === 'mcpInventoryRequest') requests.push(message.requestId);
+          else if (message.type === 'permit') permits.push(message.allowed);
+          else if (message.type === 'verifyMcpPreset') checks.push(message.ticket);
+        };
+        peer.send({ type: 'appServer', executable: codexExecutable, status: 'ready' });
+      }));
+      t.after(() => peer.close());
+      return { peer, requests, permits, checks,
+        propose: (ticket, directory = cwd) => peer.send({ type: 'mcpPermit', generation, ticket,
+          cwd: directory, mcpTool: key, mcpPresetEligible: true }),
+        prove: (ticket, verified) => peer.send({ type: 'mcpPresetResult', generation, ticket, verified }),
+      };
+    }
+
+    const first = attach();
+    const second = attach();
+    await waitUntil(() => first.requests.length === 1 && second.requests.length === 1 && !host.changing);
+    first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[0], servers: inventory });
+    await waitUntil(() => host.mcpInventories.length === 1);
+    first.propose(1);
+    await waitUntil(() => first.permits.length === 1);
+    assert.deepEqual(first.permits, [false]);
+
+    host.toggle();
+    await waitUntil(() => host.active);
+    first.propose(2);
+    await waitUntil(() => first.checks.length === 1);
+    assert.deepEqual(first.permits, [false]);
+    second.prove(2, true);
+    first.prove(2, false);
+    await waitUntil(() => first.permits.length === 2);
+    assert.deepEqual(first.permits, [false, false]);
+    assert.deepEqual(second.permits, []);
+
+    first.propose(3);
+    await waitUntil(() => first.checks.length === 2);
+    first.prove(3, true);
+    await waitUntil(() => first.permits.length === 3);
+    assert.deepEqual(first.permits, [false, false, true]);
+
+    first.propose(4);
+    await waitUntil(() => first.checks.length === 3);
+    first.peer.send({ type: 'mcpInventoryInvalidated' });
+    first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[0], servers: inventory });
+    first.prove(4, true);
+    first.propose(5, cwd + '-other');
+    await waitUntil(() => first.permits.length === 4);
+    assert.deepEqual(first.permits, [false, false, true, false]);
+    assert.deepEqual(first.checks, [2, 3, 4]);
+    assert.deepEqual(host.mcpInventories, []);
+
+    first.peer.send({ type: 'mcpConfigChanged' });
+    await waitUntil(() => first.requests.length === 2);
+    first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[1], servers: inventory });
+    await waitUntil(() => host.mcpInventories.length === 1);
+    const revision = host.mcpInventoryRevision;
+    first.peer.send({ type: 'mcpRuntimeChanged', name: 'binlog', ready: false });
+    await waitUntil(() => host.mcpInventories[0][0].state === 'unavailable');
+    assert.ok(host.mcpInventoryRevision > revision);
+    first.peer.send({ type: 'mcpRuntimeChanged', name: 'binlog', ready: true });
+    await waitUntil(() => first.requests.length === 3);
+    first.peer.send({ type: 'mcpRuntimeChanged', name: 'binlog', ready: true });
+    first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[2],
+      servers: [{ ...inventory[0], state: 'pending' }] });
+    await waitUntil(() => first.requests.length === 4);
+    first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[3], servers: inventory });
+    await waitUntil(() => host.mcpInventories[0]?.[0]?.state === 'ready');
+  });
+
+test('the relay binds preset validation to a native approval and cancels pending permits on MCP changes', () => {
+  const current = tracker();
+  const delivered = [];
+  const replies = [];
+  let check;
+  const relay = new RelayApprovals(current, message => delivered.push(message), (reply, done) => {
+    replies.push(reply);
+    done();
+  }, () => true, (approval, done) => { check = { approval, done }; });
+  const generation = 1;
+  relay.receive({ type: 'state', generation, enabled: true });
+  const request = mcpRequest(30, { serverName: 'binlog' });
+  relay.consider(current.observeServer(request));
+  const { ticket } = delivered.at(-1);
+  relay.receive({ type: 'verifyMcpPreset', generation, ticket });
+  assert.equal(check.approval.threadId, threadId);
+  assert.equal(check.approval.mcpTool, 'binlog/binlog_evaluations');
+  relay.invalidateMcpPermits();
+  check.done(true);
+  relay.receive({ type: 'permit', generation, ticket, allowed: true });
+  assert.deepEqual(replies, []);
+  assert.equal(delivered.some(message => message.type === 'mcpPresetResult'), false);
+  assert.equal(current.observeClient({ id: 30, result: { action: 'accept', content: null } }), true);
+
+  const guarded = mcpRequest(32, { ...request.params, _meta: { ...request.params._meta,
+    tool_annotations: { readOnlyHint: false } } });
+  relay.consider(current.observeServer(guarded));
+  const proposal = delivered.at(-1);
+  assert.equal(proposal.mcpPresetEligible, false);
+  check = undefined;
+  relay.receive({ type: 'verifyMcpPreset', generation, ticket: proposal.ticket });
+  assert.equal(check, undefined);
+  relay.receive({ type: 'permit', generation, ticket: proposal.ticket, allowed: true });
+  assert.deepEqual(replies, [{ id: 32, result: { action: 'accept', content: null } }]);
+
+  relay.consider(current.observeServer(mcpRequest(33, request.params)));
+  const next = delivered.at(-1).ticket;
+  relay.receive({ type: 'verifyMcpPreset', generation, ticket: next });
+  check.done(true);
+  assert.deepEqual(delivered.at(-1), { type: 'mcpPresetResult', generation, ticket: next, verified: true });
+  const grant = { type: 'permit', generation, ticket: next, allowed: true };
+  relay.receive(grant);
+  relay.receive(grant);
+  assert.deepEqual(replies.map(reply => reply.id), [32, 33]);
+});
+
 test('Chat authenticates windows separately and reports MCP skips in the armed window',
   { skip: process.platform !== 'win32' }, async t => {
     const secret = 'ba'.repeat(32);
@@ -400,7 +653,7 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
     const seen = [];
     const audited = [];
     const skipped = [];
-    const window = pid => new ChatHost(secret, pid, requested => requested === cwd,
+    const window = pid => new ChatHost(secret, pid, codexExecutable, requested => requested === cwd,
       () => {}, audit => audited.push({ pid, ...audit }), () => seen.push('listener error'),
       name => name === 'binding/binlog_evaluations', record => skipped.push({ pid, ...record }));
     const first = window(firstPid);
@@ -422,6 +675,7 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
           if (message.type === 'state') generation = message.generation;
           controller.receive(message);
         };
+        peer.send({ type: 'appServer', executable: codexExecutable, status: 'ready' });
       }));
       peer.onClose(() => controller.close());
       t.after(() => peer.close());

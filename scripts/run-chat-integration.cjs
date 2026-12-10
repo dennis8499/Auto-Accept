@@ -8,15 +8,13 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const assert = require('node:assert/strict');
 const { startProvider, writeProviderConfig } = require('../test/fixtures/chat-provider.cjs');
-const { chatVersions, CURRENT_IDE_VERSION } = require('../out/chatProtocol');
+const { bundledCodex } = require('../out/chatInstall');
 const { version: autoAcceptVersion } = require('../package.json');
 
 const repo = path.resolve(__dirname, '..');
 const cache = path.join(repo, '.cache');
 const code = process.env.CODEX_AUTO_ACCEPT_VSCODE
   ?? path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Microsoft VS Code', 'Code.exe');
-const official = process.env.CODEX_AUTO_ACCEPT_CODEX_IDE
-  ?? path.join(os.homedir(), '.vscode', 'extensions', `openai.chatgpt-${CURRENT_IDE_VERSION}-win32-x64`);
 const run = promisify(execFile);
 
 async function until(check, description, timeout = 60000) {
@@ -32,6 +30,22 @@ async function until(check, description, timeout = 60000) {
 function json(filename) {
   try { return JSON.parse(fs.readFileSync(filename, 'utf8')); }
   catch { return undefined; }
+}
+
+function installedOfficial() {
+  const root = path.join(os.homedir(), '.vscode', 'extensions');
+  const registered = json(path.join(root, 'extensions.json'));
+  if (!Array.isArray(registered)) return undefined;
+  for (const extension of registered) {
+    const id = extension?.identifier?.id;
+    const directory = extension?.relativeLocation;
+    if (typeof id === 'string' && id.toLowerCase() === 'openai.chatgpt'
+      && typeof directory === 'string' && path.basename(directory) === directory && directory !== '.' && directory !== '..') {
+      const candidate = path.join(root, directory);
+      if (bundledCodex(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }
 
 async function openInspector(port) {
@@ -84,7 +98,7 @@ const editorSelector = '[contenteditable="true"],textarea';
 const allowButton = '[...doc.querySelectorAll("button")].find(button=>button.innerText.trim()==="Allow once")';
 const statusItems = '[...document.querySelectorAll(".statusbar-item")].filter(item=>item.innerText.includes("Auto-Accept"))';
 
-async function enableChatFromStatusMenu(inspector, target) {
+async function openStatusMenu(inspector, target) {
   assert.equal(await inspect(inspector, target.workbench, `(${statusItems}).length`), 1);
   assert.equal(await inspect(inspector, target.workbench, `(() => {
     const item = (${statusItems})[0]?.querySelector('.statusbar-item-label');
@@ -92,6 +106,10 @@ async function enableChatFromStatusMenu(inspector, target) {
     item.click();
     return true;
   })()`), true);
+}
+
+async function enableChatFromStatusMenu(inspector, target) {
+  await openStatusMenu(inspector, target);
   await until(() => inspect(inspector, target.workbench, `(() => {
     const rows = [...document.querySelectorAll('.quick-input-widget .monaco-list-row')];
     const cli = rows.find(row => row.innerText.includes('Codex CLI'));
@@ -100,6 +118,40 @@ async function enableChatFromStatusMenu(inspector, target) {
     chat.click();
     return true;
   })()`), 'Status menu did not show both CLI and Chat controls');
+}
+
+async function verifyMcpManagement(inspector, target, tool) {
+  const rows = '[...document.querySelectorAll(\'.quick-input-widget .monaco-list-row\')]';
+  const waitForRows = async (check, description) => {
+    try {
+      await until(() => inspect(inspector, target.workbench, check), description, 15000);
+    } catch (error) {
+      const items = await inspect(inspector, target.workbench, `(${rows}).map(row => row.innerText)`);
+      throw Error(error.message + ' · picker rows ' + JSON.stringify(items), { cause: error });
+    }
+  };
+  const choose = async label => {
+    const point = await until(() => inspect(inspector, target.workbench, `(() => {
+      const row = (${rows}).find(item => item.getClientRects().length && item.innerText.includes(${JSON.stringify(label)}));
+      if (!row) return false;
+      const rect = row.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`), 'MCP management option did not appear: ' + label);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await inspector.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, target.workbench);
+    }
+  };
+  await openStatusMenu(inspector, target);
+  await choose('管理 MCP 自動核准');
+  const connected = `(${rows}).some(row => row.innerText.includes('binding') && row.innerText.includes('已連線'))`;
+  await waitForRows(connected, 'MCP management did not show the automatically discovered server');
+  await choose('選擇並儲存工具');
+  await waitForRows(
+    `(${rows}).some(row => row.innerText.includes(${JSON.stringify(tool)}) && row.innerText.includes('可選'))`,
+    'MCP management did not list the native tool as selectable');
+  for (const type of ['keyDown', 'keyUp']) {
+    await inspector.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, target.workbench);
+  }
 }
 
 async function findView(inspector, name, exclude = new Set()) {
@@ -160,12 +212,17 @@ async function findLauncherTree(window, installation) {
     '  [pscustomobject]@{ path = $launcher.ExecutablePath; launcher = $launcher.ProcessId; relay = @($relay.ProcessId); codex = @($child.ProcessId) }',
     '} | ConvertTo-Json -Compress',
   ].join('\n');
-  const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, timeout: 10000 });
-  if (!stdout.trim()) return undefined;
-  const values = JSON.parse(stdout);
-  return [values].flat().find(value => value.path?.toLowerCase() === installation.toLowerCase()
-    && value.relay.length > 0 && value.codex.length > 0);
+  try {
+    const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 15000 });
+    if (!stdout.trim()) return undefined;
+    const values = JSON.parse(stdout);
+    return [values].flat().find(value => value.path?.toLowerCase() === installation.toLowerCase()
+      && value.relay.length > 0 && value.codex.length > 0);
+  } catch (error) {
+    if (error.killed && error.signal === 'SIGTERM') return undefined;
+    throw error;
+  }
 }
 
 function running(pid) {
@@ -191,9 +248,9 @@ function auditRecords(logs, event = 'approval.sent') {
 async function main() {
   assert.equal(process.platform, 'win32');
   assert.ok(fs.existsSync(code), 'Set CODEX_AUTO_ACCEPT_VSCODE to VS Code Desktop');
-  const manifest = json(path.join(official, 'package.json'));
-  assert.ok(manifest?.publisher === 'openai' && manifest.name === 'chatgpt' && chatVersions(manifest.version),
-    'Set CODEX_AUTO_ACCEPT_CODEX_IDE to the supported official extension directory');
+  const official = process.env.CODEX_AUTO_ACCEPT_CODEX_IDE?.trim() || installedOfficial();
+  const bundle = official && bundledCodex(official);
+  assert.ok(bundle, 'Set CODEX_AUTO_ACCEPT_CODEX_IDE to an installed official extension directory');
   fs.mkdirSync(cache, { recursive: true });
   const base = fs.mkdtempSync(path.join(cache, 'chat-integration-'));
   const data = path.join(base, 'vscode');
@@ -222,7 +279,7 @@ async function main() {
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
   }));
-  fs.cpSync(official, path.join(exts, `openai.chatgpt-${manifest.version}-win32-x64`), { recursive: true });
+  fs.cpSync(official, path.join(exts, `openai.chatgpt-${bundle.version}-win32-x64`), { recursive: true });
   const tested = path.join(exts, 'local-codex.codex-auto-accept-' + autoAcceptVersion);
   fs.mkdirSync(tested);
   fs.copyFileSync(path.join(repo, 'package.json'), path.join(tested, 'package.json'));
@@ -284,7 +341,7 @@ async function main() {
     return result;
   }
   try {
-    console.log('Chat integration evidence for ' + manifest.version + ':', base);
+    console.log('Chat integration evidence for ' + bundle.version + ':', base);
     first = await until(() => windows().find(window =>
       window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
       'First isolated extension host did not start');
@@ -341,6 +398,11 @@ async function main() {
     assert.deepEqual(provider.mcpCalls, []);
     console.log('PASS chat-reports-unlisted-mcp-tool-with-pending-native-approval');
 
+    await verifyMcpManagement(inspector, view, skipped.mcpTool);
+    assert.deepEqual(provider.mcpCalls, []);
+    assert.ok(await state(view, 'ON'));
+    console.log('PASS chat-mcp-management-discovers-connected-tools');
+
     await perform(first, 'setAllowedMcpTools', [skipped.mcpTool]);
     await until(() => state(view, 'OFF'), 'Changing the MCP allowlist did not switch Chat OFF');
     await perform(first, 'toggle');
@@ -361,7 +423,6 @@ async function main() {
       window.workspace?.toLowerCase() === workspace('Chat Integration Two').toLowerCase()),
     'Second isolated extension host did not start');
     await perform(second, 'sidebar');
-    await perform(second, 'newChat');
     const other = await findView(inspector, 'Chat Integration Two', existing);
     await until(() => state(other, 'OFF'), 'The second window did not connect with Chat OFF');
     await pending(other, 'two');

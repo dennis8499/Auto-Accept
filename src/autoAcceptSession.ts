@@ -40,13 +40,14 @@ export class AutoAcceptSession {
   write(chunk: string): void {
     if (this.disposed) return;
     // Several completed frames may arrive in one chunk; retain their resolutions.
+    let endedOnFrame: boolean;
     try {
-      this.screen.write(chunk, () => this.evaluate());
+      endedOnFrame = this.screen.write(chunk, () => this.evaluate());
     } catch (error) {
       this.fail('終端 WASM 執行失敗：' + String(error));
       return;
     }
-    this.evaluate();
+    if (!endedOnFrame) this.evaluate();
   }
 
   setArmed(armed: boolean): void {

@@ -113,6 +113,30 @@ test('coalesced terminal output preserves resolution before an identical next ap
   clock.advance(120);
   assert.equal(sends.length, 2);
 });
+test('a synchronized frame at the end of a chunk is inspected once', t => {
+  const { TerminalEngine } = require('../out/wasm/terminal_core.js');
+  const original = TerminalEngine.prototype.inspect;
+  const frames = [];
+  t.mock.method(TerminalEngine.prototype, 'inspect', function () {
+    const observation = original.call(this);
+    frames.push(observation.frame);
+    return observation;
+  });
+  const { value } = session();
+  t.after(() => value.dispose());
+  value.write(frame('Working...') + frame('Done'));
+  assert.deepEqual(frames, [1, 2]);
+});
+test('unsynchronized output after a completed frame is evaluated', t => {
+  const { value, clock, sends } = session();
+  t.after(() => value.dispose());
+  value.setArmed(true);
+  value.write(frame(approval()) + frame('Working...', false));
+  assert.equal(clock.tasks.size, 1);
+  assert.deepEqual([...clock.tasks.values()].map(task => task.at), [180]);
+  clock.advance(180);
+  assert.equal(sends.length, 0);
+});
 test('an authoritative resolution also closes a pending raw-output grace period', () => {
   const { value, clock, sends } = session();
   value.setArmed(true);

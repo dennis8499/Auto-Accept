@@ -6,11 +6,26 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
-import { asId, asObject, ChatApproval, ChatApprovals, JsonObject, McpSkipDiagnostic,
-  localPath, parseObject, RequestId } from './chatProtocol';
+import { isBinlogPresetTool, McpInventoryReader, verifiesBinlogPresetTool } from './chatMcp';
+import { AppServerStatus, asId, asObject, ChatApproval, ChatApprovals, chatInitializeRequest, chatInitializeResult,
+  isMcpToolKey, JsonObject, McpSkipDiagnostic, parseObject, RequestId } from './chatProtocol';
 
 const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
 const LAUNCHER_PID = 'CODEX_AUTO_ACCEPT_CHAT_LAUNCHER_PID';
+const MCP_CONFIG_CHANGES = new Set(['config/mcpServer/reload', 'plugin/install', 'plugin/uninstall']);
+const MCP_UNAVAILABLE = new Set(['starting', 'disabled', 'failed', 'cancelled', 'authenticationRequired']);
+
+function changesMcpConfig(message: JsonObject): boolean {
+  if (typeof message.method !== 'string') return false;
+  if (MCP_CONFIG_CHANGES.has(message.method)) return true;
+  const params = asObject(message.params);
+  const mcpKey = (key: unknown) => typeof key !== 'string' || /^(?:mcp_servers|plugins)(?:[.\[]|$)/.test(key);
+  if (message.method === 'config/value/write') return mcpKey(params?.keyPath);
+  if (message.method === 'config/batchWrite') {
+    return !Array.isArray(params?.edits) || params.edits.some(edit => mcpKey(asObject(edit)?.keyPath));
+  }
+  return false;
+}
 
 /** Keep the original bytes, including malformed, oversized and incomplete lines. */
 export async function forwardLines(source: Readable, destination: Writable,
@@ -57,12 +72,14 @@ export class RelayApprovals {
   private generation = -1;
   private enabled = false;
   private nextTicket = 1;
-  private readonly waiting = new Map<number, { approval: ChatApproval; audit: JsonObject }>();
+  private readonly waiting = new Map<number, { approval: ChatApproval; audit: JsonObject; verifying?: boolean }>();
   private sent = new WeakSet<ChatApproval>();
 
   constructor(private readonly approvals: ChatApprovals, private readonly send: (message: JsonObject) => void,
     private readonly writeReply: (message: JsonObject, written: () => void) => void,
-    private readonly canWrite: () => boolean) {}
+    private readonly canWrite: () => boolean,
+    private readonly verifyMcpPreset: (approval: ChatApproval, done: (verified: boolean) => void) => void =
+      (_approval, done) => done(false)) {}
 
   receive(message: JsonObject): void {
     if (message.type === 'state' && typeof message.generation === 'number'
@@ -73,11 +90,25 @@ export class RelayApprovals {
       this.sent = new WeakSet<ChatApproval>();
       this.send({ type: 'ack', generation: this.generation });
       for (const approval of this.approvals.candidates()) this.consider(approval);
-    } else if (message.type === 'permit' && typeof message.ticket === 'number'
-      && this.enabled && message.generation === this.generation) {
-      const waiting = this.waiting.get(message.ticket);
-      this.waiting.delete(message.ticket);
-      if (message.allowed !== true || !waiting || !this.canWrite() || !this.approvals.claim(waiting.approval)) return;
+      return;
+    }
+    const { ticket, generation } = message;
+    if (!this.enabled || generation !== this.generation || typeof ticket !== 'number') return;
+    const waiting = this.waiting.get(ticket);
+    if (!waiting) return;
+    if (message.type === 'verifyMcpPreset') {
+      const { approval } = waiting;
+      if (waiting.verifying || !this.canWrite() || approval.kind !== 'mcp' || !approval.mcpPresetEligible
+        || !approval.mcpTool || !isBinlogPresetTool(approval.mcpTool)) return;
+      waiting.verifying = true;
+      this.verifyMcpPreset(approval, verified => {
+        if (this.waiting.get(ticket) === waiting && this.canWrite()) {
+          this.send({ type: 'mcpPresetResult', generation, ticket, verified });
+        }
+      });
+    } else if (message.type === 'permit') {
+      this.waiting.delete(ticket);
+      if (message.allowed !== true || !this.canWrite() || !this.approvals.claim(waiting.approval)) return;
       const { requestId, result } = waiting.approval;
       this.writeReply({ id: requestId, result }, () => this.send(waiting.audit));
     }
@@ -94,7 +125,15 @@ export class RelayApprovals {
     this.waiting.set(ticket, { approval, audit });
     // Older hosts ignore MCP permits instead of granting them as ordinary permits.
     this.send({ type: kind === 'mcp' ? 'mcpPermit' : 'permit', generation: this.generation, ticket,
-      cwd: approval.cwd, mcpTool: approval.mcpTool });
+      cwd: approval.cwd, mcpTool: approval.mcpTool, mcpPresetEligible: approval.mcpPresetEligible });
+  }
+
+  invalidateMcpPermits(server?: string): void {
+    for (const [ticket, { approval }] of this.waiting) {
+      if (approval.kind === 'mcp' && (server === undefined || approval.mcpTool?.startsWith(server + '/'))) {
+        this.waiting.delete(ticket);
+      }
+    }
   }
 
   reportMcpSkip({ reasonCode, cwd, mcpTool }: McpSkipDiagnostic): void {
@@ -134,26 +173,40 @@ function relay(): void {
   const codex = spawn(backend.executable, args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
 
   let peer: ChatPeer | undefined;
+  let authenticatedPeer: ChatPeer | undefined;
   let control: RelayApprovals | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   let watcher: ReturnType<typeof setInterval> | undefined;
   let stopping = false;
-  let versions = hasLauncher && Number.isSafeInteger(hostPid) && hostPid > 0
-    && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'codex_vscode' && args.includes('app-server')
-    ? backend.versions : undefined;
-  let initialized = false;
+  const ideServer = hasLauncher && Number.isSafeInteger(hostPid) && hostPid > 0
+    && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'codex_vscode' && args.includes('app-server');
+  let status: AppServerStatus | undefined = backend.fromBundle ? undefined : 'source_unverified';
   let initId: RequestId | undefined;
   let defaultLocal = false;
   const approvals = new ChatApprovals(() => defaultLocal, diagnostic => control?.reportMcpSkip(diagnostic));
+  const writeInventoryRequest = (message: JsonObject) => {
+    codex.stdin.write(JSON.stringify(message) + '\n', error => { if (error) stop(); });
+  };
+  const inventory = new McpInventoryReader(writeInventoryRequest);
+  const presetInventory = new McpInventoryReader(writeInventoryRequest, 5000);
+  const configChanges = new Set<RequestId>();
 
-  const canWrite = () => !!versions && initialized && !stopping && alive(launcherPid) && codex.stdin.writable;
+  const canConnect = () => ideServer && status !== undefined && !stopping && alive(launcherPid) && codex.stdin.writable;
+  const canWrite = () => status === 'ready' && canConnect();
+  const announce = () => authenticatedPeer?.send({ type: 'appServer', executable: backend.executable, status });
+  const clearApprovals = () => {
+    control?.close();
+    inventory.cancel();
+    presetInventory.cancel();
+    control = undefined;
+  };
   const disconnect = () => {
     clearTimeout(reconnect);
-    control?.close();
+    clearApprovals();
     peer?.close();
-    control = undefined;
     peer = undefined;
+    authenticatedPeer = undefined;
   };
   const stop = () => {
     if (stopping) return;
@@ -167,13 +220,22 @@ function relay(): void {
     killTimer.unref();
   };
   const unsafe = () => {
-    versions = undefined;
-    disconnect();
+    if (!ideServer || status === 'source_unverified' || status === 'protocol_unverified') return;
+    status = 'protocol_unverified';
+    clearApprovals();
     approvals.stopTracking();
+    if (authenticatedPeer) announce();
+    else connect();
+  };
+  const invalidateInventory = () => {
+    control?.invalidateMcpPermits();
+    inventory.cancel();
+    presetInventory.cancel();
+    authenticatedPeer?.send({ type: 'mcpInventoryInvalidated' });
   };
 
   const connect = () => {
-    if (!canWrite() || peer) return;
+    if (!canConnect() || peer) return;
     const socket = createConnection(chatPipe(hostPid));
     const connection = new ChatPeer(socket);
     peer = connection;
@@ -186,14 +248,38 @@ function relay(): void {
       }
     });
     socket.once('connect', () => authenticateChatPeer(connection, installation.secret, 'relay', () => {
+      if (peer !== connection) return;
+      authenticatedPeer = connection;
+      if (!canWrite()) {
+        connection.receive = () => {};
+        announce();
+        return;
+      }
       const active = new RelayApprovals(approvals, message => connection.send(message), (message, done) => {
         codex.stdin.write(JSON.stringify(message) + '\n', error => {
           if (error) stop();
           else done();
         });
-      }, canWrite);
+      }, canWrite, (approval, done) => {
+        const key = approval.mcpTool;
+        if (!key || !defaultLocal || presetInventory.busy || configChanges.size) return done(false);
+        presetInventory.read(servers => done(verifiesBinlogPresetTool(servers ?? [], key)), approval.threadId);
+      });
       control = active;
-      connection.receive = message => active.receive(message);
+      connection.receive = message => {
+        if (message.type !== 'mcpInventoryRequest') return active.receive(message);
+        const requestId = message.requestId;
+        if (typeof requestId !== 'number' || !Number.isSafeInteger(requestId)) return;
+        const sendInventory = (servers?: unknown) => {
+          if (peer !== connection) return;
+          const result = { type: 'mcpInventoryResult', requestId, servers };
+          connection.send(Buffer.byteLength(JSON.stringify(result)) <= MAX_FRAME_BYTES
+            ? result : { type: result.type, requestId });
+        };
+        if (canWrite() && defaultLocal && !configChanges.size) inventory.read(sendInventory);
+        else sendInventory();
+      };
+      announce();
     }));
   };
 
@@ -203,13 +289,18 @@ function relay(): void {
       unsafe();
       return true;
     }
-    if (versions && message.method === 'initialize' && !initialized) {
-      const client = asObject(asObject(message.params)?.clientInfo);
-      const id = asId(message.id);
-      if (id === undefined || client?.version !== versions.ide || client.title !== 'Codex Extension') unsafe();
+    if (ideServer && message.method === 'initialize' && (status === undefined || status === 'ready')) {
+      const id = chatInitializeRequest(message);
+      if (id === undefined || initId !== undefined) unsafe();
       else initId = id;
     }
-    return approvals.observeClient(message);
+    const id = asId(message.id);
+    if (status === 'ready' && id !== undefined && changesMcpConfig(message)) {
+      configChanges.add(id);
+      invalidateInventory();
+    }
+    // Keep suppressing late replies to auto-answered requests even after tracking stops.
+    return status === undefined || status === 'source_unverified' || approvals.observeClient(message);
   };
 
   const fromCodex = (line: Buffer): boolean => {
@@ -218,20 +309,36 @@ function relay(): void {
       unsafe();
       return true;
     }
-    if (versions && !initialized && initId !== undefined && message.id === initId && !message.method) {
-      const result = asObject(message.result);
-      const userAgent = result?.userAgent;
-      if (typeof userAgent !== 'string' || !userAgent.split(/\s+/, 1)[0].endsWith('/' + versions.appServer)) {
-        unsafe();
-      } else {
-        const codexHome = localPath(result?.codexHome);
-        defaultLocal = codexHome !== undefined && !env.CODEX_EXEC_SERVER_URL?.trim()
-          && !existsSync(path.join(codexHome, 'environments.toml'));
-        initialized = true;
-        connect();
+    if (inventory.consume(message) || presetInventory.consume(message)) return false;
+    const id = asId(message.id);
+    if (message.method === undefined && id !== undefined && configChanges.delete(id) && !configChanges.size) {
+      authenticatedPeer?.send({ type: 'mcpConfigChanged' });
+    }
+    if (message.method === 'mcpServer/startupStatus/updated') {
+      const params = asObject(message.params);
+      const name = params?.name;
+      const status = params?.status;
+      if (typeof status === 'string' && typeof name === 'string' && isMcpToolKey(name + '/tool')
+        && (params?.environmentId == null || params.environmentId === 'local')) {
+        if (MCP_UNAVAILABLE.has(status)) {
+          control?.invalidateMcpPermits(name);
+          if (name === 'binlog') presetInventory.cancel();
+          authenticatedPeer?.send({ type: 'mcpRuntimeChanged', name, ready: false });
+        } else if (status === 'ready') {
+          authenticatedPeer?.send({ type: 'mcpRuntimeChanged', name, ready: true });
+        }
       }
     }
-    if (versions && initialized) {
+    if (ideServer && status === undefined && initId !== undefined && message.id === initId && message.method === undefined) {
+      const initialized = chatInitializeResult(message, initId);
+      if (initialized) {
+        defaultLocal = initialized.codexHome !== undefined && !env.CODEX_EXEC_SERVER_URL?.trim()
+          && !existsSync(path.join(initialized.codexHome, 'environments.toml'));
+        status = 'ready';
+        connect();
+      } else unsafe();
+    }
+    if (status === 'ready') {
       const approval = approvals.observeServer(message);
       if (approval) control?.consider(approval);
     }
@@ -259,6 +366,7 @@ function relay(): void {
   });
   void forwardLines(process.stdin, codex.stdin, fromIde, unsafe).then(stop, stop);
   void forwardLines(codex.stdout, process.stdout, fromCodex, unsafe).catch(stop);
+  if (status === 'source_unverified') connect();
 }
 
 if (require.main === module) relay();
