@@ -19,6 +19,31 @@
     "onStartupFinished"
   ],
   "main": "./out/extension.js",
+  "files": [
+    "LICENSE",
+    "UPSTREAM.md",
+    "out/auditLog.js",
+    "out/autoAcceptSession.js",
+    "out/chat-launcher.exe",
+    "out/chatExtension.js",
+    "out/chatHost.js",
+    "out/chatInstall.js",
+    "out/chatIpc.js",
+    "out/chatMcp.js",
+    "out/chatMcpMenu.js",
+    "out/chatProtocol.js",
+    "out/chatRelay.js",
+    "out/codexCommand.js",
+    "out/extension.js",
+    "out/terminalCore.js",
+    "out/terminalScreen.js",
+    "out/wasm/COPYRIGHT-library.html",
+    "out/wasm/THIRD_PARTY_NOTICES.txt",
+    "out/wasm/licenses",
+    "out/wasm/terminal_core.js",
+    "out/wasm/terminal_core_bg.wasm",
+    "resources/cmd-launcher.cmd"
+  ],
   "contributes": {
     "configuration": {
       "title": "Codex Auto-Accept",
@@ -74,18 +99,17 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "build:wasm": "node scripts/build-wasm.cjs",
-    "compile": "npm run build:wasm && tsc -p ./ && node scripts/build-chat-launcher.cjs",
+    "compile": "node scripts/compile.cjs",
     "watch": "npm run build:wasm && tsc -watch -p ./",
     "test": "npm run compile && node --test test/*.test.cjs",
-    "test:integration": "npm run compile && node scripts/run-integration.cjs",
-    "test:chat-integration": "npm run compile && node scripts/run-chat-integration.cjs",
+    "test:integration": "node scripts/run-integration.cjs --build",
+    "test:chat-integration": "node scripts/run-chat-integration.cjs --build",
     "package": "vsce package --no-dependencies --allow-missing-repository",
     "verify:package": "node scripts/verify-package.cjs"
   },
   "devDependencies": {
     "@types/vscode": "1.93.0",
     "@types/node": "^20.19.0",
-    "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.0.0",
     "typescript": "5.9.3"
   }

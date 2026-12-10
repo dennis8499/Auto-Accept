@@ -128,18 +128,20 @@ npm run verify:package
 
 Windows x64 的建置會使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。可執行 `npm run test:chat-integration`，在隔離的 VS Code 和 Codex 資料目錄以本機 Responses 測試服務驗證官方側邊欄。預設會尋找本機 VS Code 已登錄的官方擴充套件。可用 `CODEX_AUTO_ACCEPT_VSCODE` 和 `CODEX_AUTO_ACCEPT_CODEX_IDE` 分別指定 VS Code 執行檔和要測試的官方擴充目錄。
 
-Windows 的 CMD 與 PowerShell 終端整合測試使用獨立 VS Code 使用者資料與擴充套件目錄，不變更日常使用的設定：
+終端整合測試使用本機已安裝的 VS Code，並在系統暫存目錄建立獨立的使用者資料、工作區與擴充套件目錄。在 Windows 上執行 CMD 與 PowerShell 驗證的方式如下。
 
 ```powershell
 $env:CODEX_AUTO_ACCEPT_PWSH = (Get-Command pwsh).Source
 npm run test:integration
 ```
 
-若 PowerShell 尚未加入 PATH，將 `CODEX_AUTO_ACCEPT_PWSH` 設為 `pwsh.exe` 的完整路徑。`CODEX_AUTO_ACCEPT_VSCODE` 可指定 VS Code 執行檔；未指定時使用 Windows 的使用者安裝路徑。
+若 PowerShell 尚未加入 PATH，將 `CODEX_AUTO_ACCEPT_PWSH` 設為 `pwsh.exe` 的完整路徑。`CODEX_AUTO_ACCEPT_VSCODE` 可指定 VS Code 執行檔，Windows 預設使用使用者的安裝路徑。其他平台請指定本機 VS Code 執行檔的完整路徑。
 
 `CODEX_AUTO_ACCEPT_SUITE` 預設為 `all`，也可設為 `cmd` 或 `powershell` 單獨執行對應整合測試。CMD 測試會產生模擬 CLI，驗證專用啟動指令及含中文、空白與特殊字元的路徑。
 
-可另外設定 `CODEX_AUTO_ACCEPT_LIVE_CLI` 為已登入的 `codex.exe` 完整路徑，執行實際 CLI 核准測試。此測試只在 `.cache/integration/live-workspace` 建立 `codex-live-smoke.txt`，會使用 Codex 額度。測試結果在 `.cache/integration/results.txt`。
+可另外設定 `CODEX_AUTO_ACCEPT_LIVE_CLI` 為已登入的 `codex.exe` 完整路徑，執行實際 CLI 核准測試。此測試會使用 Codex 額度，並在當次測試的隔離工作區建立 `codex-live-smoke.txt`。
+
+終端及 Chat 測試結束後會回收暫存目錄。每組最近一次成功與失敗的結果、主機輸出及原生 Audit Log 保留在 `.cache/integration/runs/` 下，執行時會印出該次結果的路徑。
 
 ## 來源與授權
 

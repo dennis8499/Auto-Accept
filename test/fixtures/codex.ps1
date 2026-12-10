@@ -5,8 +5,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$fixtureRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$prompts = Get-Content -LiteralPath (Join-Path $fixtureRoot '.cache\integration\prompts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$promptDirectory = if ($env:CODEX_AUTO_ACCEPT_TEST_DIR) { $env:CODEX_AUTO_ACCEPT_TEST_DIR } else {
+    Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) '.cache\integration'
+}
+$prompts = Get-Content -LiteralPath (Join-Path $promptDirectory 'prompts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $responses = [Collections.Generic.List[string]]::new()
 foreach ($prompt in @($prompts.$Scenario)) {
     # A resolution and the next card may be coalesced into the same output chunk.

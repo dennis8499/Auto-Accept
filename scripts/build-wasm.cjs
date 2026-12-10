@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..');
 const target = 'wasm32-unknown-unknown';
 const manifest = path.join(root, 'crates', 'terminal-core', 'Cargo.toml');
 const cache = path.join(root, '.cache', 'rust-target');
-const output = path.join(root, 'out', 'wasm');
+const output = path.join(process.argv[2] ?? path.join(root, 'out'), 'wasm');
 const bindgenVersion = '0.2.130';
 
 function run(program, args, capture = false) {
@@ -48,7 +48,7 @@ try {
   }
   run('cargo', ['build', '--locked', '--release', '--manifest-path', manifest, '--target', target, '--target-dir', cache]);
   run('wasm-bindgen', [
-    '--target', 'nodejs', '--no-typescript', '--out-dir', output, '--out-name', 'terminal_core',
+    '--target', 'nodejs', '--no-typescript', '--remove-name-section', '--out-dir', output, '--out-name', 'terminal_core',
     path.join(cache, target, 'release', 'terminal_core.wasm'),
   ]);
   writeNotices();

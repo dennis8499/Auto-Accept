@@ -3,7 +3,7 @@ mod screen;
 mod text;
 
 use approval::Detection;
-use js_sys::{Array, JsString, Object, Reflect, Uint16Array};
+use js_sys::{Array, JsString, Object, Reflect};
 use screen::Screen;
 use wasm_bindgen::prelude::*;
 
@@ -82,29 +82,6 @@ impl TerminalEngine {
         )?;
         Ok(result)
     }
-}
-
-#[wasm_bindgen(js_name = detectApproval)]
-pub fn detect_approval(
-    lines: Array,
-    complete: bool,
-    issue: Option<JsString>,
-) -> Result<Object, JsValue> {
-    if !complete {
-        let result = Object::new();
-        set(&result, "state", "partial")?;
-        set(
-            &result,
-            "reason",
-            issue.map_or(JsValue::UNDEFINED, JsValue::from),
-        )?;
-        return Ok(result);
-    }
-    let count = lines.length();
-    let lines: Vec<_> = (count.saturating_sub(approval::MAX_SCAN_ROWS as u32)..count)
-        .map(|index| lines.get(index).unchecked_into::<Uint16Array>().to_vec())
-        .collect();
-    detection_value(approval::detect(&lines))
 }
 
 fn detection_value(detection: Detection) -> Result<Object, JsValue> {

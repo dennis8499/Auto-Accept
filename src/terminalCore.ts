@@ -17,7 +17,6 @@ export interface TerminalEngine {
 
 interface TerminalCore {
   TerminalEngine: new () => TerminalEngine;
-  detectApproval(lines: Uint16Array[], complete: boolean, issue?: string): ApprovalDetection;
 }
 
 export function loadTerminalCore(): TerminalCore {

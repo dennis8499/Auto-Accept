@@ -1,7 +1,3 @@
-const { AutoAcceptSession } = require('../out/autoAcceptSession');
-const { TerminalScreen } = require('../out/terminalScreen');
-const { detectApproval } = require('../out/approvalPrompt');
-
 const ESC = '\x1b';
 const FOOTER = '  Press enter to confirm or esc to cancel';
 function approval(kind = 'command', action = 'echo hello', extra = '') {
@@ -30,9 +26,14 @@ function frame(text, synchronized = true) {
     (synchronized ? ESC + '[?2026l' : '');
 }
 function detect(text) {
+  const { TerminalScreen } = require('../out/terminalScreen');
   const screen = new TerminalScreen();
-  screen.write(text);
-  return detectApproval(screen.snapshot());
+  try {
+    screen.write(text);
+    return screen.inspect().detection;
+  } finally {
+    screen.dispose();
+  }
 }
 class Clock {
   now = 0;
@@ -59,6 +60,7 @@ class Clock {
   }
 }
 function session(options = {}) {
+  const { AutoAcceptSession } = require('../out/autoAcceptSession');
   const clock = new Clock();
   const sends = [];
   const events = [];

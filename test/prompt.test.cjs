@@ -1,7 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { TerminalScreen } = require('../out/terminalScreen');
-const { detectApproval } = require('../out/approvalPrompt');
 const { ESC, FOOTER, approval, frame, detect } = require('./helpers.cjs');
 
 for (const kind of ['command', 'edit', 'network', 'input', 'permissions']) {
@@ -198,20 +197,22 @@ test('ANSI styles and OSC links do not pollute detection', () => {
   assert.ok(!prompt.content.includes(ESC));
   assert.ok(!prompt.content.includes('https://example.com'));
 });
-test('detects only after split CSI and synchronized updates finish', () => {
+test('detects only after split CSI and synchronized updates finish', t => {
   const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
   const text = frame(approval());
   for (const char of text.slice(0, -1)) {
     screen.write(char);
-    assert.equal(detectApproval(screen.snapshot()).prompt, undefined);
+    assert.equal(screen.inspect().detection.prompt, undefined);
   }
   screen.write(text.slice(-1));
-  assert.equal(detectApproval(screen.snapshot()).prompt?.kind, 'command');
+  assert.equal(screen.inspect().detection.prompt?.kind, 'command');
 });
-test('a removed row and cleared display cannot leave stale approvals', () => {
+test('a removed row and cleared display cannot leave stale approvals', t => {
   const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
   screen.write(frame(approval()));
-  assert.equal(detectApproval(screen.snapshot()).prompt?.kind, 'command');
+  assert.equal(screen.inspect().detection.prompt?.kind, 'command');
   screen.write(ESC + '[2J' + ESC + '[HWorking...');
-  assert.equal(detectApproval(screen.snapshot()).prompt, undefined);
+  assert.equal(screen.inspect().detection.prompt, undefined);
 });

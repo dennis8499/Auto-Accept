@@ -34,7 +34,7 @@ function auditFiles(directory: string): string[] {
 
 export async function run(): Promise<void> {
   const root = process.env.CODEX_AUTO_ACCEPT_ROOT!;
-  const cache = path.join(root, '.cache', 'integration');
+  const evidence = process.env.CODEX_AUTO_ACCEPT_TEST_DIR!;
   const reports: string[] = [];
   const executionEvents: unknown[] = [];
   const traces = new Map<vscode.Terminal, string>();
@@ -71,7 +71,7 @@ export async function run(): Promise<void> {
       name,
       shellPath: process.env.CODEX_AUTO_ACCEPT_PWSH ?? 'pwsh.exe',
       shellArgs: ['-NoLogo'],
-      env: { CODEX_AUTO_ACCEPT_ROOT: root },
+      env: { CODEX_AUTO_ACCEPT_TEST_DIR: evidence },
     });
     terminals.push(terminal);
     terminal.show();
@@ -111,13 +111,13 @@ export async function run(): Promise<void> {
   async function startCmd(scenario: string, id: string, timeout = 3500, binary: 'cmd' | 'exe' | 'missing' = 'cmd'): Promise<vscode.Terminal> {
     const directory = process.env[binary === 'cmd' ? 'CODEX_AUTO_ACCEPT_CMD_TEST_BIN'
       : binary === 'exe' ? 'CODEX_AUTO_ACCEPT_CMD_EXE_BIN' : 'CODEX_AUTO_ACCEPT_CMD_EMPTY_BIN']!;
-    const resultFile = path.join(cache, id + '.json');
+    const resultFile = path.join(evidence, id + '.json');
     if (fs.existsSync(resultFile)) fs.unlinkSync(resultFile);
     // Only this isolated test workspace is changed; no user setting or product test hook is used.
     await vscode.workspace.getConfiguration('terminal.integrated').update('env.windows', {
       ...cmdEnvironment,
       PATH: directory,
-      CODEX_AUTO_ACCEPT_ROOT: root,
+      CODEX_AUTO_ACCEPT_TEST_DIR: evidence,
       CODEX_AUTO_ACCEPT_TEST_PWSH: process.env.CODEX_AUTO_ACCEPT_TEST_PWSH!,
       CODEX_AUTO_ACCEPT_TEST_FIXTURE: process.env.CODEX_AUTO_ACCEPT_TEST_FIXTURE!,
       CODEX_AUTO_ACCEPT_TEST_SCENARIO: scenario,
@@ -136,7 +136,7 @@ export async function run(): Promise<void> {
     return terminal;
   }
   async function cmdResult(terminal: vscode.Terminal, id: string): Promise<string> {
-    const resultFile = path.join(cache, id + '.json');
+    const resultFile = path.join(evidence, id + '.json');
     // The fixture finishes writing the result before the CMD process exits.
     await until(() => closed.has(terminal), 'CMD terminal did not close after Codex exited: ' + id);
     await until(() => fs.existsSync(resultFile), 'CMD fixture result was not written: ' + id);
@@ -182,7 +182,7 @@ export async function run(): Promise<void> {
 
       if (process.env.CODEX_AUTO_ACCEPT_LIVE_CLI) {
         await toggle(a);
-        const liveRoot = path.join(cache, 'live-workspace', String(Date.now()));
+        const liveRoot = path.join(path.dirname(evidence), 'live-workspace');
         fs.mkdirSync(liveRoot, { recursive: true });
         const artifact = path.join(liveRoot, 'codex-live-smoke.txt');
         const prompt = 'This is an authorized smoke test of a terminal approval extension. Use exec_command with sandbox_permissions require_escalated to run a PowerShell command that writes the exact text codex-auto-accept-ok to codex-live-smoke.txt in the current working directory. Set justification to the exact text "This command needs your approval to validate the extension." Make exactly this one file change, request approval for the command, and then stop. Do not edit any other files or ask any questions.';
@@ -283,7 +283,7 @@ export async function run(): Promise<void> {
       assert.ok(records.some(record => record.event === 'session.stopped' && record.terminalName === 'Codex (CMD)'), 'CMD termination must stop its watched session');
       pass('cmd-native-audit-cleanup');
     }
-    fs.writeFileSync(path.join(cache, 'audit-log-path.txt'), auditFile! + '\n');
+    fs.writeFileSync(path.join(evidence, 'audit-log-path.txt'), auditFile! + '\n');
     reports.push('PASS native-audit-json');
     console.log('PASS native-audit-json');
 
@@ -302,10 +302,10 @@ export async function run(): Promise<void> {
     await vscode.workspace.getConfiguration('terminal.integrated').update('env.windows', cmdEnvironment, vscode.ConfigurationTarget.Workspace);
     for (const listener of listeners) listener.dispose();
     for (const terminal of terminals) terminal.dispose();
-    fs.writeFileSync(path.join(cache, 'results.txt'), reports.join('\n') + '\n');
-    fs.writeFileSync(path.join(cache, 'executions.json'), JSON.stringify(executionEvents, null, 2));
+    fs.writeFileSync(path.join(evidence, 'results.txt'), reports.join('\n') + '\n');
+    fs.writeFileSync(path.join(evidence, 'executions.json'), JSON.stringify(executionEvents, null, 2));
     for (const [terminal, trace] of traces) {
-      fs.writeFileSync(path.join(cache, terminals.indexOf(terminal) + '-' + terminal.name.replace(/[^a-zA-Z0-9]/g, '_') + '.txt'), trace);
+      fs.writeFileSync(path.join(evidence, terminals.indexOf(terminal) + '-' + terminal.name.replace(/[^a-zA-Z0-9]/g, '_') + '.txt'), trace);
     }
   }
 }

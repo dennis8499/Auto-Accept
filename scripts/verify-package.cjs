@@ -37,45 +37,47 @@ assert.equal(manifest.name, 'codex-auto-accept');
 assert.equal(manifest.version, localManifest.version);
 assert.equal(manifest.publisher, 'local-codex');
 assert.equal(manifest.displayName, 'Codex Auto-Accept');
+assert.deepEqual(manifest.files, localManifest.files);
 assert.deepEqual(manifest.contributes.commands, localManifest.contributes.commands);
 assert.deepEqual(manifest.contributes.configuration, localManifest.contributes.configuration);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
   'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
   'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat', 'codexAutoAccept.manageMcpTools',
 ]);
-for (const name of [
-  'extension', 'codexCommand', 'terminalScreen', 'terminalCore', 'approvalPrompt', 'autoAcceptSession', 'auditLog',
-  'chatExtension', 'chatHost', 'chatInstall', 'chatIpc', 'chatMcp', 'chatMcpMenu', 'chatProtocol', 'chatRelay',
-]) {
-  assert.ok(files.has('extension/out/' + name + '.js'), 'compiled ' + name);
-  assert.ok(files.get('extension/out/' + name + '.js').equals(fs.readFileSync(path.join(root, 'out', name + '.js'))),
-    'packaged module matches the local build: ' + name);
+const expected = new Set([
+  '[Content_Types].xml', 'extension.vsixmanifest', 'extension/package.json', 'extension/readme.md', 'extension/LICENSE.txt',
+]);
+function verifyArtifact(relative) {
+  const name = 'extension/' + relative;
+  expected.add(name);
+  assert.ok(files.get(name)?.equals(fs.readFileSync(path.join(root, relative))), 'packaged file matches the build: ' + relative);
 }
-for (const name of ['terminal_core.js', 'terminal_core_bg.wasm', 'THIRD_PARTY_NOTICES.txt']) {
-  assert.ok(files.get('extension/out/wasm/' + name)?.equals(fs.readFileSync(path.join(root, 'out', 'wasm', name))),
-    'packaged WASM artifact matches the local build: ' + name);
+for (const allowed of localManifest.files) {
+  if (allowed === 'LICENSE') continue;
+  const filename = path.join(root, allowed);
+  if (allowed === 'out/wasm/licenses') {
+    if (!fs.existsSync(path.join(root, 'out', 'wasm', 'COPYRIGHT-library.html'))) continue;
+    const licenses = fs.readdirSync(filename);
+    assert.ok(licenses.length, 'Rust standard library licenses');
+    for (const license of licenses) verifyArtifact(allowed + '/' + license);
+  } else if (allowed === 'out/wasm/COPYRIGHT-library.html' && !fs.existsSync(filename)) {
+    continue;
+  } else if (allowed !== 'out/chat-launcher.exe' || fs.existsSync(filename) ||
+    (process.platform === 'win32' && process.arch === 'x64')) {
+    verifyArtifact(allowed);
+  }
 }
-assert.ok(WebAssembly.validate(files.get('extension/out/wasm/terminal_core_bg.wasm')), 'WASM module validates');
-assert.ok(files.get('extension/readme.md').toString('utf8').includes('PowerShell 7'));
-assert.ok(files.get('extension/readme.md').toString('utf8').includes('等待 Codex'));
-assert.ok(files.get('extension/readme.md').toString('utf8').includes('codexAutoAccept.startCmd'));
-assert.ok(files.get('extension/readme.md').toString('utf8').includes('codexAutoAccept.configureChat'));
-if (process.platform === 'win32' && process.arch === 'x64') {
-  const launcher = files.get('extension/out/chat-launcher.exe');
-  assert.ok(launcher?.equals(fs.readFileSync(path.join(root, 'out', 'chat-launcher.exe'))), 'packaged Chat launcher matches the build');
-  assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
+assert.deepEqual([...files.keys()].sort(), [...expected].sort(), 'VSIX contains exactly the allowed files');
+const wasm = files.get('extension/out/wasm/terminal_core_bg.wasm');
+assert.ok(WebAssembly.validate(wasm), 'WASM module validates');
+assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(wasm), 'name').length, 0, 'no WASM debug name section');
+const launcher = files.get('extension/out/chat-launcher.exe');
+if (launcher) assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
+for (const text of ['PowerShell 7', '等待 Codex', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat']) {
+  assert.ok(files.get('extension/readme.md').toString('utf8').includes(text), 'README documents ' + text);
 }
-assert.ok(files.has('extension/resources/cmd-launcher.cmd'), 'CMD launcher resource');
-assert.ok(files.get('extension/resources/cmd-launcher.cmd').equals(
-  fs.readFileSync(path.join(root, 'resources', 'cmd-launcher.cmd'))), 'packaged CMD launcher matches local resource');
-assert.ok(files.has('extension/UPSTREAM.md'));
 assert.equal(files.get('extension/LICENSE.txt').toString('utf8').replace(/\r\n/g, '\n'),
   fs.readFileSync(path.join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n'));
-for (const name of files.keys()) {
-  assert.ok(!/^extension\/(?:src|crates|test|scripts|node_modules|\.cache|\.vscode-test|out\/test)\//.test(name), 'no development files: ' + name);
-  assert.notEqual(name, 'extension/rust-toolchain.toml', 'no Rust toolchain configuration');
-  assert.ok(!name.endsWith('.map'), 'no source maps: ' + name);
-}
 const vsixManifest = files.get('extension.vsixmanifest').toString('utf8');
 assert.ok(vsixManifest.includes('local-codex'));
 console.log('VSIX verified: ' + manifest.publisher + '.' + manifest.name + '@' + manifest.version);
