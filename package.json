@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
