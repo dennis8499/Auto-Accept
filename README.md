@@ -6,10 +6,10 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.7.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.8.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.7.vsix
+code --install-extension .\codex-auto-accept-0.2.8.vsix
 ```
 
 安裝後重新開啟受支援的終端並執行 `codex`；使用 CMD 時，請從命令選單執行專用啟動指令。
@@ -58,6 +58,10 @@ Chat 功能使用目前 VS Code 視窗內的官方擴充套件 `openai.chatgpt` 
 4. 要復原啟動方式，從狀態列選單選取 **還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
 
 **找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後如顯示 **需修復**，請選取該項更新本機轉接器。
+
+若 Auto-Accept 狀態列顯示 **版本不相容**，請更新至 `0.2.6` 以上。從該版本起，官方 Codex 版本號只用於顯示，相容性依 App Server 握手與核准請求格式判斷。
+
+若升級後顯示 **設定衝突**，且 `chatgpt.cliExecutable` 指向 `local-codex.codex-auto-accept` 儲存目錄中的舊 `chat-launcher.exe`，請檢查同目錄是否有 `bridge.json`。若該檔案遺失，在 VS Code 使用者設定重設這筆 CLI 路徑，再執行 **設定 Codex Chat 自動核准** 並重新載入視窗。
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 

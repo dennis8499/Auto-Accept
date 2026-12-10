@@ -1,5 +1,13 @@
 # 驗證紀錄
 
+## 2026-12-10 Codex Chat 舊轉接器修復
+
+在 Windows x64 的預設設定檔使用 VS Code `1.150.0`、官方 Codex `26.1204.51411` 與 Auto-Accept `0.2.7` 實測。
+
+- 重設指向缺少 `bridge.json` 的舊轉接器路徑後，安裝 VSIX 並從擴充套件命令重建轉接器。在受信任的暫存工作區切換 `OFF → ON`，重新載入後回到 `OFF`，接著可再次開啟。
+- 同一組 VS Code 和官方 Codex 通過 9 項隔離 Chat 整合測試，涵蓋原生單次核准、MCP 管理、多視窗隔離與設定還原。開關測試與整合紀錄分別保留於 `.cache/chat-live-profile-47poRI/events.jsonl` 和 `.cache/integration/runs/chat/1796905067229-codex-auto-accept-q4Xgbh-passed/results.txt`。
+- `0.2.8` 發布建置通過 220 項測試及 VSIX 內容校驗。VSIX 在 VS Code `1.150.0` 的隔離設定檔成功安裝、啟用並載入 WASM。相同建置搭配官方 Codex `26.1204.51411` 再次通過 9 項 Chat 整合測試。
+
 ## 2026-12-10 開發環境、測試暫存與 VSIX 瘦身
 
 以 `v0.2.6`（`f87b2c3`）為基準，在 Windows x64 驗證本機候選套件。
