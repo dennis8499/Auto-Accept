@@ -4,6 +4,7 @@ node_modules/
 *.vsix.map
 .vscode-test/
 .cache/
-crates/terminal-core/target/
+src/bin/
+src/obj/
 debug.log
 *.zip

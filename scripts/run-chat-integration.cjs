@@ -304,6 +304,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
       '--user-data-dir=' + data, '--extensions-dir=' + exts, '--shared-data-dir=' + path.join(base, 'shared'),
       '--disable-gpu', '--disable-updates', '--skip-welcome',
       '--disable-telemetry', '--disable-crash-reporter', '--new-window',
+      ...(process.env.CODEX_AUTO_ACCEPT_TEST_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-gpu-sandbox'] : []),
       '--proxy-server=' + provider.proxy, '--proxy-bypass-list=127.0.0.1;localhost',
     ];
     const env = {
@@ -345,7 +346,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
       }
       return windows().find(window =>
         window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase());
-    }, 'First isolated extension host did not start');
+    }, 'First isolated extension host did not start', 120000);
     const configured = await perform(first, 'configure');
     assert.ok(configured.cliExecutable?.endsWith('chat-launcher.exe'), 'configure installed the launcher');
     assert.deepEqual(configured.ignoredSettings, ['editor.fontSize', 'chatgpt.cliExecutable']);

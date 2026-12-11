@@ -44,7 +44,7 @@ export class AutoAcceptSession {
     try {
       endedOnFrame = this.screen.write(chunk, () => this.evaluate());
     } catch (error) {
-      this.fail('終端 WASM 執行失敗：' + String(error));
+      this.fail('終端解析失敗：' + String(error));
       return;
     }
     if (!endedOnFrame) this.evaluate();
@@ -68,8 +68,7 @@ export class AutoAcceptSession {
     this.cancelDiagnostic();
     this.cancelAbsence();
     try { this.screen.dispose(); } catch (error) {
-      // A trapped call can prevent the binding from releasing the Rust object.
-      this.failure ??= '釋放終端 WASM 失敗：' + String(error);
+      this.failure ??= '釋放終端解析器失敗：' + String(error);
     }
   }
 
@@ -79,7 +78,7 @@ export class AutoAcceptSession {
     try {
       observation = this.screen.inspect();
     } catch (error) {
-      this.fail('終端 WASM 執行失敗：' + String(error));
+      this.fail('終端解析失敗：' + String(error));
       return undefined;
     }
     if (observation.issue) {

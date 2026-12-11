@@ -155,7 +155,10 @@ function host(t, options = {}) {
       if (id === 'vscode') return vscode;
       if (id === './autoAcceptSession') return {
         AutoAcceptSession: class extends AutoAcceptSession {
-          constructor(send, report) { super(send, report, clock.scheduler); }
+          constructor(send, report) {
+            if (options.sessionError) throw options.sessionError;
+            super(send, report, clock.scheduler);
+          }
         },
       };
       if (id === './chatExtension' && options.connectedChat) return {
@@ -197,7 +200,7 @@ function host(t, options = {}) {
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-test('WASM preserves Unicode audit content after a split synchronized frame', async t => {
+test('Terminal parser preserves Unicode audit content after a split synchronized frame', async t => {
   const h = host(t);
   const current = execution();
   const action = 'echo "中文 🧪 e\u0301 \ud800"';
@@ -220,16 +223,14 @@ test('WASM preserves Unicode audit content after a split synchronized frame', as
   current.finish();
 });
 
-test('A WASM load failure disables the terminal and leaves Chat usable', async t => {
-  const bindings = require('../out/terminalCore');
-  t.mock.method(bindings, 'loadTerminalCore', () => { throw new Error('missing terminal_core_bg.wasm'); });
-  const h = host(t, { connectedChat: true });
+test('A terminal initialization failure disables the terminal and leaves Chat usable', async t => {
+  const h = host(t, { connectedChat: true, sessionError: new Error('test initialization failure') });
   const current = execution();
   h.toggle();
   assert.match(h.status.text, /CLI 等待.* · Chat OFF$/);
   h.start(current);
   assert.match(h.status.text, /CLI OFF · Chat OFF$/);
-  assert.match(h.records('watch.error')[0].reason, /終端 WASM 載入失敗.*missing terminal_core_bg\.wasm/);
+  assert.match(h.records('watch.error')[0].reason, /終端監看初始化失敗.*test initialization failure/);
   assert.equal(h.records('watch.error').length, 1);
   assert.equal(h.records('session.started').length, 0);
   assert.deepEqual(h.a.sends, []);
@@ -241,15 +242,15 @@ test('A WASM load failure disables the terminal and leaves Chat usable', async t
   assert.match(h.status.text, /CLI OFF · Chat ON$/);
 });
 
-test('A WASM trap during delayed confirmation cancels input and frees the engine', async t => {
-  const { TerminalEngine } = require('../out/wasm/terminal_core.js');
-  const original = TerminalEngine.prototype.inspect;
+test('A parser failure during delayed confirmation cancels input and disposes the screen', async t => {
+  const { TerminalScreen } = require('../out/terminalScreen');
+  const original = TerminalScreen.prototype.inspect;
   let trap = false;
-  t.mock.method(TerminalEngine.prototype, 'inspect', function () {
-    if (trap) throw new WebAssembly.RuntimeError('test trap');
+  t.mock.method(TerminalScreen.prototype, 'inspect', function () {
+    if (trap) throw new Error('test parser failure');
     return original.call(this);
   });
-  const release = t.mock.method(TerminalEngine.prototype, 'free');
+  const release = t.mock.method(TerminalScreen.prototype, 'dispose');
   const h = host(t);
   const current = execution();
   h.start(current);
@@ -261,7 +262,7 @@ test('A WASM trap during delayed confirmation cancels input and frees the engine
   h.clock.advance(1);
 
   assert.match(h.status.text, /CLI OFF/);
-  assert.match(h.records('watch.error')[0].reason, /終端 WASM 執行失敗.*test trap/);
+  assert.match(h.records('watch.error')[0].reason, /終端解析失敗.*test parser failure/);
   assert.equal(h.records('watch.error').length, 1);
   assert.equal(h.records('session.stopped').length, 1);
   assert.equal(release.mock.callCount(), 1);

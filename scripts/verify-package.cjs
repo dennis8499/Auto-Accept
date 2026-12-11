@@ -54,25 +54,14 @@ function verifyArtifact(relative) {
 }
 for (const allowed of localManifest.files) {
   if (allowed === 'LICENSE') continue;
-  const filename = path.join(root, allowed);
-  if (allowed === 'out/wasm/licenses') {
-    if (!fs.existsSync(path.join(root, 'out', 'wasm', 'COPYRIGHT-library.html'))) continue;
-    const licenses = fs.readdirSync(filename);
-    assert.ok(licenses.length, 'Rust standard library licenses');
-    for (const license of licenses) verifyArtifact(allowed + '/' + license);
-  } else if (allowed === 'out/wasm/COPYRIGHT-library.html' && !fs.existsSync(filename)) {
-    continue;
-  } else if (allowed !== 'out/chat-launcher.exe' || fs.existsSync(filename) ||
-    (process.platform === 'win32' && process.arch === 'x64')) {
-    verifyArtifact(allowed);
-  }
+  verifyArtifact(allowed);
 }
 assert.deepEqual([...files.keys()].sort(), [...expected].sort(), 'VSIX contains exactly the allowed files');
-const wasm = files.get('extension/out/wasm/terminal_core_bg.wasm');
-assert.ok(WebAssembly.validate(wasm), 'WASM module validates');
-assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(wasm), 'name').length, 0, 'no WASM debug name section');
+assert.ok(![...files.keys()].some(name => /(?:\.wasm|\.rs|Cargo\.(?:toml|lock))$/i.test(name)),
+  'VSIX must not contain Rust or WebAssembly artifacts');
 const launcher = files.get('extension/out/chat-launcher.exe');
-if (launcher) assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
+assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
+assert.match(files.get('extension/out/chat-launcher.exe.config').toString('utf8'), /\.NETFramework,Version=v4\.7\.2/);
 for (const text of ['PowerShell 7', '等待 Codex', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat']) {
   assert.ok(files.get('extension/readme.md').toString('utf8').includes(text), 'README documents ' + text);
 }

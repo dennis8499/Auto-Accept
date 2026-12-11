@@ -4,7 +4,6 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const output = path.resolve(process.argv[2] ?? path.join(root, 'out'));
 for (const args of [
-  [path.join(__dirname, 'build-wasm.cjs'), output],
   [require.resolve('typescript/bin/tsc'), '-p', root, '--outDir', output],
   [path.join(__dirname, 'build-chat-launcher.cjs'), output],
 ]) {

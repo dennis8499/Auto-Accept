@@ -1,5 +1,33 @@
 # 驗證紀錄
 
+## 2026-12-11 v0.2.9 發行前驗證
+
+- `npm test` 通過 228 項；`npm run package` 與 `npm run verify:package` 通過。VSIX 已在 VS Code `1.150.0` 的隔離設定檔安裝並確認登錄；此項僅驗證安裝，未重新執行隔離視窗中的核准操作。
+- 發行套件中的 19 個執行檔、JavaScript 模組及資源檔，其 SHA-256 均與下方實機驗證使用的 `0.2.8` 候選建置一致。
+- `codex-auto-accept-0.2.9.vsix` 為 67,820 bytes，SHA-256：`554375cc4f0b6a600826efb0db6bd25218f6b3b5153323f9ed152176be963b56`。
+
+## 2026-12-11 實際 Codex CLI 與 Chat 核准
+
+使用版本號調整前的 `0.2.8` 候選建置，在 Windows x64、VS Code `1.150.0` 的隔離設定檔與工作區，透過已登入的實際 Codex 服務驗證；之後為發布將套件版本更新為 `0.2.9`。
+
+- Codex CLI `0.175.0` 使用唯讀沙箱、`on-request` 與 `user` 審核。OFF 時核准保持待答，切換 ON 後送出一次同意，測試檔內容正確，接著切回 OFF。
+- 官方 Codex 擴充套件 `26.1209.21055`、內附 App Server `0.177.0-alpha.2.1` 使用 `workspace-write`、`on-request` 與 `user` 審核。單筆請求在 OFF 時保持待答，切換 ON 後送出一次同意，測試檔內容正確。Chat 的唯讀沙箱未在此輪實測。
+- 另一輪同一視窗有兩個不同對話的待答請求，切換 Chat ON 後兩筆各收到一次核准；這反映 Chat 開關的視窗範圍，不是同一請求重複核准。本輪僅實測指令核准。
+- 隔離視窗與暫存工作區已清理，日常 VS Code 設定未變；本機結果與 Audit Log 摘錄保留於 `.cache/live-validation/20261211-203356-615313ca/`。
+
+## 2026-12-11 TypeScript 終端核心與 dotnet Chat 啟動器
+
+以 `d1969e8` 為基準，在 Windows x64 驗證目前工作目錄的候選建置。建置及本次測試未執行本專案的 Rust 工具鏈或 WASM 核心。
+
+- `npm test` 通過 228 項。VS Code 1.150.0 和 1.93.0 均以隔離設定檔通過 PowerShell、CMD 終端整合；未執行需登入及額度的實際 Codex CLI 測試。
+- `npm run package`、`npm run verify:package` 與 `npm run test:vsix` 通過。隔離安裝測試使用 67,664 bytes 的 VSIX；其後更新 README 並重新建置，產物為 67,821 bytes，包裝驗證通過。安裝測試在 PATH 不含 Node.js 與 .NET SDK 時啟動擴充套件及辨識核准；這不是完全未安裝 SDK 的獨立 Windows 機器測試。
+- `net472` Chat 啟動器由 dotnet 建置；兩次獨立建置的執行檔 SHA-256 一致。啟動器測試確認參數、標準輸入輸出、程序識別及無 SDK PATH 的執行；舊版轉接器與缺少設定檔的修復測試通過。
+- 官方 Codex 擴充套件 `26.1209.21055` 與最終啟動器在隔離 VS Code 設定檔中通過 9 項 Chat 整合測試，包含 MCP、重新載入、多視窗、程序清理及還原設定；測試使用本機模擬 Responses 服務。結果記錄於 `.cache/integration/runs/chat/1796988002676-codex-auto-accept-Yp9GCG-passed`。
+- 在 VS Code 內建 Node.js 24.22.3、七輪同機交錯合成量測中，舊版 TypeScript 與新版的一般輸出中位數為 550.55 → 246.46 ms／8,400 個區塊；密集更新 p95 為 5.82 → 0.83 ms。八個測試畫面的 GC 後堆積增量為 6.59 → 2.23 MiB。這些數值依機器與負載而異，不代表所有場景的效能。
+- Unicode 16 Mark 分類逐一比對 1,114,112 個碼位，結果與既有資料一致。獨立審查另以 16,000 次混合畫面操作比較陣列儲存／ASCII 快速路徑與逐字元 Map 對照版，未發現畫面或核准辨識差異。
+- 尚未在未安裝 .NET SDK 的獨立 Windows 機器或非 Windows 開發環境實測交叉建置。
+- 尚未在 Windows 10 1803 實機驗證。VS Code 1.109 起的整合式終端不支援 1809 之前的 Windows 10 版本；Chat 及舊版 VS Code 的相容性仍須分別驗證。
+
 ## 2026-12-11 終端與 Chat 狀態精簡
 
 以 v0.2.8（`36bce81`）為基準，在 Windows x64 驗證候選建置。

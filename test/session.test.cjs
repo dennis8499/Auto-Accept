@@ -114,10 +114,10 @@ test('coalesced terminal output preserves resolution before an identical next ap
   assert.equal(sends.length, 2);
 });
 test('a synchronized frame at the end of a chunk is inspected once', t => {
-  const { TerminalEngine } = require('../out/wasm/terminal_core.js');
-  const original = TerminalEngine.prototype.inspect;
+  const { TerminalScreen } = require('../out/terminalScreen');
+  const original = TerminalScreen.prototype.inspect;
   const frames = [];
-  t.mock.method(TerminalEngine.prototype, 'inspect', function () {
+  t.mock.method(TerminalScreen.prototype, 'inspect', function () {
     const observation = original.call(this);
     frames.push(observation.frame);
     return observation;

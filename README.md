@@ -6,10 +6,12 @@
 
 終端模式需要 VS Code 1.93 以上，以及已安裝並登入的 Codex CLI。一般終端必須啟用 [Shell Integration](https://code.visualstudio.com/docs/terminal/shell-integration)。Windows 可使用 **PowerShell 7（pwsh）**、Git Bash，或下方的 **CMD 專用啟動指令**；Windows PowerShell 5 不支援自動注入 Shell Integration。
 
-使用本機建置的 `codex-auto-accept-0.2.8.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+VS Code 1.109 起的整合式終端需要 Windows 10 1809 或更新版本；更早版本的 VS Code 在舊系統上的可用性需另行確認。詳見 [VS Code 終端說明](https://code.visualstudio.com/docs/terminal/advanced)。
+
+使用本機建置的 `codex-auto-accept-0.2.9.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.8.vsix
+code --install-extension .\codex-auto-accept-0.2.9.vsix --force
 ```
 
 ## 使用
@@ -36,6 +38,8 @@ code --install-extension .\codex-auto-accept-0.2.8.vsix
 工作目錄依序採用目前編輯檔案所屬工作區、第一個工作區或使用者目錄。Codex 結束時專用終端會關閉，重新載入視窗後需重新啟動。按 Ctrl+C 後若出現 `Terminate batch job (Y/N)?`，請手動回答或關閉終端。
 
 ### 使用官方 Codex Chat（Windows x64）
+
+Chat 啟動器的執行環境目標為 Windows 10 1803 以上或 Windows 11，並使用系統的 .NET Framework 4.7.2 或更新版本。這些 Windows 版本通常已內建相容的 .NET Framework；安裝 VSIX 的使用者不需要另外安裝 Node.js、npm 或 .NET SDK。完整 Chat 功能也取決於 VS Code 與官方 Codex 擴充套件的系統需求；目前尚未在 Windows 10 1803 實機驗證。
 
 轉接器會核對官方擴充套件 `openai.chatgpt` 內附的執行檔、App Server 握手與各筆核准格式。官方擴充套件在同一目錄更新後可沿用轉接器。
 
@@ -99,22 +103,27 @@ Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat
 - **未知格式或快捷鍵**請手動回答。目前支援英文核准介面與預設 `y` 快捷鍵。
 - **選項未完整顯示：**若終端太小，Codex 可能裁掉拒絕選項。放大終端以顯示完整核准選單，或手動核准。
 - **輸出讀取或送出失敗：**該終端會自動切換 OFF。修正問題、重新執行 Codex 後再開啟。
-- **終端 WASM 載入或執行失敗**時，該終端會切換 OFF，可手動處理核准。從 Audit Log 查看原因，並重新安裝完整的 VSIX 或重新建置開發版本。
+- **終端解析或初始化失敗**時，該終端會切換 OFF，可手動處理核准。從 Audit Log 查看原因，並重新安裝完整的 VSIX 或重新建置開發版本。
 
 ## 開發與測試
 
-開發需要 Node.js 22 以上、rustup 與 PATH 上的 `wasm-bindgen` CLI `0.2.130`。`rust-toolchain.toml` 指定 Rust `1.100.1` 與 `wasm32-unknown-unknown`，Cargo 依 `Cargo.lock` 建置。可下載預編譯的 CLI，或在 Rust 的原生建置工具就緒後執行 `cargo install wasm-bindgen-cli --version 0.2.130 --locked`。 [rustup 安裝](https://rustup.rs/) · [wasm-bindgen 0.2.130 下載](https://github.com/wasm-bindgen/wasm-bindgen/releases/tag/0.2.130)
+開發需要 Node.js 22 以上、.NET SDK 和 .NET Framework 4.7.2 參考組件。參考組件可由已安裝的 targeting pack 提供，或在 `dotnet build` 時透過 NuGet 還原；各開發平台都會編譯 Windows x64 Chat 啟動器，讓發行的 VSIX 包含完整檔案。使用者安裝 VSIX 時不需要這些開發工具。
 
 ```powershell
 npm ci --ignore-scripts
 npm test
 npm run package
 npm run verify:package
+npm run test:vsix
 ```
 
-`npm test` 使用 Node 內建測試器。F5 會建置 WASM 並啟動擴充套件開發宿主。`npm run watch` 會先建置 WASM，再持續編譯 TypeScript。修改 Rust 後可執行 `npm run build:wasm` 並重新載入開發宿主。VSIX 內含 WASM 核心、Node.js 載入程式與授權聲明。
+`npm test` 使用 Node 內建測試器。F5 會編譯 TypeScript 和 Chat 啟動器，然後啟動擴充套件開發宿主。`npm run watch` 會先建置啟動器，再持續編譯 TypeScript；修改啟動器後請重新執行建置。
 
-Windows x64 建置使用系統內附的 .NET Framework C# 編譯器建立 Chat 啟動器。`npm run test:chat-integration` 使用本機 Responses 測試服務及 VS Code 已登錄的官方擴充套件，可用 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定其他安裝目錄。
+建置透過 `dotnet build` 產生 Windows x64 Chat 啟動器及其設定檔，兩者會一併放進 VSIX。`npm run test:chat-integration` 使用本機 Responses 測試服務及 VS Code 已登錄的官方擴充套件，可用 `CODEX_AUTO_ACCEPT_CODEX_IDE` 指定其他安裝目錄。
+
+Windows 的 `npm run test:vsix` 會將已打包的 VSIX 安裝到隔離的 VS Code 設定檔，並在 PATH 不含 Node.js 與 .NET SDK 時驗證擴充套件啟動及終端核准辨識。
+
+`npm run benchmark` 量測終端解析的一般輸出、密集更新、計時器延遲和多終端記憶體。若有舊版 TypeScript 的 `terminalScreen.js` 與 `approvalPrompt.js`，可執行 `npm run benchmark -- <舊版檔案目錄>`，在同機交錯比較並檢查效能基準。這些量測是合成工作負載，結果因機器而異。
 
 兩種整合測試都在系統暫存目錄使用獨立資料與工作區。`CODEX_AUTO_ACCEPT_VSCODE` 可指定 VS Code 執行檔，Windows 預設尋找使用者的安裝路徑。在 Windows 測試 CMD 與 PowerShell 可執行下列指令。
 
@@ -136,3 +145,5 @@ npm run test:integration
 改編自 [varfmx/claude-code-auto-accept](https://github.com/varfmx/claude-code-auto-accept)，原作者為 Fernando Valderrábano。原始 MIT 授權與著作權聲明保留於 [LICENSE](LICENSE)，來源紀錄見 [UPSTREAM.md](UPSTREAM.md)。
 
 核准格式參考 [官方 Codex 原始碼](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/approval_overlay.rs)。套件使用本地 publisher `local-codex`，供本機安裝。
+
+終端組合字元分類使用 Unicode 16.0 資料；其來源與授權聲明見 [UNICODE-NOTICES.txt](resources/UNICODE-NOTICES.txt)。

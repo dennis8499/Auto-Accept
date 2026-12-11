@@ -342,7 +342,7 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       session = new AutoAcceptSession(send, report);
     } catch (error) {
-      failWatching(state, '終端 WASM 載入失敗：' + String(error), { sessionId });
+      failWatching(state, '終端監看初始化失敗：' + String(error), { sessionId });
       return;
     }
     record = { id: sessionId, execution, session };

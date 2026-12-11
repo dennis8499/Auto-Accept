@@ -74,6 +74,23 @@ test('insert and delete cells retain the visible line', () => {
   screen.write(ESC + '[2@xy');
   assert.deepEqual(screen.snapshot().lines, ['abxyef']);
 });
+test('invalid negative CSI parameters use the default count', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  screen.write('A' + ESC + '[-2CB');
+  assert.deepEqual(screen.snapshot().lines, ['A B']);
+});
+test('disposing during a completed frame stops processing the remaining chunk', () => {
+  const screen = new TerminalScreen();
+  let frames = 0;
+  const endedOnFrame = screen.write(frame('first') + frame('second'), () => {
+    frames++;
+    screen.dispose();
+  });
+  assert.equal(endedOnFrame, false);
+  assert.equal(frames, 1);
+  assert.throws(() => screen.inspect(), /disposed/);
+});
 test('overwriting or erasing either half clears a wide glyph', t => {
   const screen = new TerminalScreen();
   t.after(() => screen.dispose());
@@ -126,6 +143,17 @@ test('storage remains bounded during long output', () => {
   assert.ok(screen.snapshot().lines.length <= 512);
   assert.ok(screen.snapshot().lines.join('\n').includes('line 1999'));
 });
+test('a large single chunk retains the final visible line and respects the screen bounds', t => {
+  const screen = new TerminalScreen();
+  t.after(() => screen.dispose());
+  const line = 'x'.repeat(4096);
+  screen.write((line + '\r\n').repeat(512));
+  const snapshot = screen.snapshot();
+  assert.equal(snapshot.complete, true);
+  assert.ok(snapshot.lines.length <= 512);
+  assert.equal(snapshot.lines.at(-1), line);
+  assert.equal(screen.inspect().hasText, true);
+});
 test('oversized ANSI or line data fails closed', () => {
   const screen = new TerminalScreen();
   screen.write(ESC + '[' + '1'.repeat(1100));
@@ -140,6 +168,20 @@ test('combining characters cannot grow a single cell without a bound', () => {
   screen.write('a' + '\u0301'.repeat(10000));
   assert.ok(screen.snapshot().issue);
   assert.ok(screen.snapshot().lines.join('').length <= 32);
+});
+test('Unicode 16 mark classification is independent of the host Node version', t => {
+  const cases = [
+    ['Unicode 16 combining mark', 'A\u{10d69}B', 'A\u{10d69}Z'],
+    ['Unicode 17 mark remains a separate cell', 'A\u1acfB', 'AZB'],
+    ['spacing mark', 'A\u0903B', 'A\u0903Z'],
+    ['enclosing mark', 'A\u20ddB', 'A\u20ddZ'],
+  ];
+  for (const [name, input, expected] of cases) {
+    const screen = new TerminalScreen();
+    t.after(() => screen.dispose());
+    screen.write(input + ESC + '[1;2HZ');
+    assert.deepEqual(screen.snapshot().lines, [expected], name);
+  }
 });
 test('combining marks can finish a wide glyph at the column limit', t => {
   const screen = new TerminalScreen();

@@ -27,7 +27,7 @@ function fixture(t, initial = {}, version = '91.0.2') {
   const build = path.join(base, 'build');
   const code = path.join(base, 'Code.exe');
   fs.mkdirSync(build);
-  for (const name of [LAUNCHER, 'chatInstall.js', 'chatIpc.js', 'chatMcp.js', 'chatProtocol.js', 'chatRelay.js']) {
+  for (const name of [LAUNCHER, LAUNCHER + '.config', 'chatInstall.js', 'chatIpc.js', 'chatMcp.js', 'chatProtocol.js', 'chatRelay.js']) {
     fs.writeFileSync(path.join(build, name), 'test resource');
   }
   fs.writeFileSync(code, '');
@@ -125,9 +125,20 @@ test('Chat restore removes its original Sync exclusion after rebuilding a missin
   assert.equal(f.state.sync, undefined);
 });
 
+test('Chat repairs a missing launcher configuration and can restore its settings', windows, async t => {
+  const f = fixture(t);
+  const installed = await f.configure();
+  fs.unlinkSync(installed.launcher + '.config');
+  const repaired = await f.configure();
+  assert.notEqual(repaired.launcher, installed.launcher);
+  assert.ok(fs.existsSync(repaired.launcher + '.config'));
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+});
+
 test('Chat replaces an older relay even when the official Codex version is unchanged', windows, async t => {
   for (const [name, bridgeRevision] of [
-    ['Unversioned relay', undefined], ['Revision 3 relay', 3], ['Revision 4 relay', 4], ['Revision 5 relay', 5],
+    ['Unversioned relay', undefined], ['Revision 3 relay', 3], ['Revision 4 relay', 4], ['Revision 5 relay', 5], ['Revision 6 relay', 6],
   ]) {
     await t.test(name, async testContext => {
       const f = fixture(testContext, { cli: null, sync: ['editor.fontSize'] });
@@ -138,9 +149,10 @@ test('Chat replaces an older relay even when the official Codex version is uncha
 
       const repaired = await f.configure();
       assert.notEqual(repaired.launcher, installed.launcher);
-      assert.equal(repaired.bridgeRevision, 6);
+      assert.equal(repaired.bridgeRevision, 7);
       assert.equal(repaired.ideVersion, installed.ideVersion);
       assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
+      assert.equal(fs.readFileSync(repaired.launcher + '.config', 'utf8'), 'test resource');
       assert.equal(await f.restore(), true);
       assert.equal(f.state.cli, null);
       assert.deepEqual(f.state.sync, ['editor.fontSize']);

@@ -46,10 +46,6 @@ function prepareRun(base, evidence) {
       '"%CODEX_AUTO_ACCEPT_TEST_PWSH%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%CODEX_AUTO_ACCEPT_TEST_FIXTURE%" -Scenario "%CODEX_AUTO_ACCEPT_TEST_SCENARIO%" -TestId "%CODEX_AUTO_ACCEPT_TEST_ID%" -TimeoutMs "%CODEX_AUTO_ACCEPT_TEST_TIMEOUT%"',
       'exit /b %errorlevel%',
     ].join('\r\n'), 'ascii');
-    // Windows includes the .NET Framework compiler; no native npm dependency is needed.
-    const compiler = ['Framework64', 'Framework'].map(directory =>
-      path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', directory, 'v4.0.30319', 'csc.exe')).find(candidate => fs.existsSync(candidate));
-    assert.ok(compiler, 'The Windows .NET Framework C# compiler is required for the executable fixture');
     const source = path.join(specialRoot, 'CodexFixture.cs');
     fs.writeFileSync(source, `using System;
   using System.Diagnostics;
@@ -64,7 +60,16 @@ function prepareRun(base, evidence) {
           using (var child = Process.Start(start)) { child.WaitForExit(); return child.ExitCode; }
       }
   }`, 'utf8');
-    const compile = spawnSync(compiler, ['/nologo', '/target:exe', '/out:' + path.join(exeBin, 'codex.exe'), source], { windowsHide: true, encoding: 'utf8' });
+    const project = path.join(specialRoot, 'CodexFixture.csproj');
+    fs.writeFileSync(project, `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+      <TargetFramework>net472</TargetFramework><OutputType>Exe</OutputType><AssemblyName>codex</AssemblyName>
+      <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+      </PropertyGroup><ItemGroup><Compile Include="CodexFixture.cs" /></ItemGroup></Project>`, 'utf8');
+    const intermediate = path.join(specialRoot, 'obj') + path.sep;
+    const compile = spawnSync('dotnet', [
+      'build', project, '--configuration', 'Release', '--output', exeBin, '--nologo',
+      '-p:BaseIntermediateOutputPath=' + intermediate, '-p:MSBuildProjectExtensionsPath=' + intermediate,
+    ], { windowsHide: true, encoding: 'utf8', env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1' } });
     if (compile.error || compile.status !== 0) throw new Error('Cannot compile executable CMD fixture: ' + (compile.error || compile.stdout + compile.stderr));
   }
   // Exercise the real extension command with the extension/launcher itself in a hostile path.
