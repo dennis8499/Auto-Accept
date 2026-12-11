@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { ChatApprovals, chatInitializeRequest, chatInitializeResult } = require('../out/chatProtocol');
 const { ChatHost, workspaceContains } = require('../out/chatHost');
 const { ChatPeer, authenticateChatPeer, chatPipe, MAX_FRAME_BYTES } = require('../out/chatIpc');
+const { openMcpMenu } = require('../out/chatMcpMenu');
 const { RelayApprovals, forwardLines } = require('../out/chatRelay');
 
 const cwd = 'C:\\fixture\\專案';
@@ -545,8 +546,9 @@ test('MCP default approval requires a current ticket from the same live peer and
     }
 
     const first = attach();
+    await waitUntil(() => first.requests.length === 1);
     const second = attach();
-    await waitUntil(() => first.requests.length === 1 && second.requests.length === 1 && !host.changing);
+    await waitUntil(() => second.requests.length === 1 && !host.changing);
     first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[0], servers: inventory });
     await waitUntil(() => host.mcpInventories.length === 1);
     first.propose(1);
@@ -597,6 +599,17 @@ test('MCP default approval requires a current ticket from the same live peer and
     await waitUntil(() => first.requests.length === 4);
     first.peer.send({ type: 'mcpInventoryResult', requestId: first.requests[3], servers: inventory });
     await waitUntil(() => host.mcpInventories[0]?.[0]?.state === 'ready');
+
+    second.peer.send({ type: 'mcpInventoryResult', requestId: second.requests[0],
+      servers: [{ ...inventory[0], state: 'login' }] });
+    first.peer.send({ type: 'mcpRuntimeChanged', name: 'binlog', ready: false });
+    await waitUntil(() => host.mcpInventories.length === 2 &&
+      host.mcpInventories.some(servers => servers[0].state === 'unavailable'));
+    const menu = { window: { showQuickPick: async items => {
+      assert.equal(items.find(item => item.label === 'binlog')?.description, '待登入');
+    } } };
+    await openMcpMenu(menu, () => ({ configured: [], inventories: host.mcpInventories, scanning: false, detail: '' }),
+      async () => {}, async () => {}, async () => {});
   });
 
 test('the relay binds preset validation to a native approval and cancels pending permits on MCP changes', () => {

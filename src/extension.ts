@@ -18,6 +18,16 @@ interface CmdLaunch {
   startupTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface TerminalState {
+  terminal: vscode.Terminal;
+  armed: boolean;
+  watched?: WatchedExecution;
+  lastExecution?: vscode.TerminalShellExecution;
+  integrated?: boolean;
+  note?: string;
+  cmd?: CmdLaunch;
+}
+
 interface MenuItem extends vscode.QuickPickItem {
   run?: () => void | Thenable<unknown>;
 }
@@ -31,12 +41,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Codex Auto-Accept', { log: true });
   const audit = new AuditLog(output);
   const status = vscode.window.createStatusBarItem('codexAutoAccept.status', vscode.StatusBarAlignment.Right, 100);
-  const armedTerminals = new Set<vscode.Terminal>();
-  const executions = new Map<vscode.Terminal, WatchedExecution>();
-  const lastExecutions = new WeakMap<vscode.Terminal, vscode.TerminalShellExecution>();
-  const integratedTerminals = new WeakSet<vscode.Terminal>();
-  const notes = new WeakMap<vscode.Terminal, string>();
-  const cmdTerminals = new Map<vscode.Terminal, CmdLaunch>();
+  const terminals = new Map<vscode.Terminal, TerminalState>();
   const subscriptions: vscode.Disposable[] = [output, status];
   const available = typeof vscode.window.onDidStartTerminalShellExecution === 'function';
   let disposed = false;
@@ -52,15 +57,25 @@ export function activate(context: vscode.ExtensionContext): void {
     unavailableChat.detail = 'Codex Chat 初始化失敗。請查看 Codex Auto-Accept 輸出。';
   }
 
+  function terminalState(terminal: vscode.Terminal): TerminalState {
+    let state = terminals.get(terminal);
+    if (!state) {
+      state = { terminal, armed: false };
+      terminals.set(terminal, state);
+    }
+    return state;
+  }
+
   function cliStatus(terminal: vscode.Terminal | undefined): { label: string; detail: string; armed: boolean } {
     if (!terminal) return { label: '無終端', detail: '沒有目前使用中的終端。', armed: false };
     if (!available) return { label: '不可用', detail: '此 VS Code 不支援 Terminal Shell Integration API。', armed: false };
-    const armed = armedTerminals.has(terminal);
-    const watching = executions.has(terminal);
-    const cmd = cmdTerminals.has(terminal);
+    const state = terminals.get(terminal);
+    const armed = state?.armed ?? false;
+    const watching = !!state?.watched;
+    const cmd = !!state?.cmd;
     const waitingForIntegration = !cmd && !terminal.shellIntegration;
     const label = !armed ? 'OFF' : watching ? 'ON' : waitingForIntegration ? '等待 Shell Integration' : '等待 Codex';
-    const state = notes.get(terminal) ?? (terminal.shellIntegration
+    const note = state?.note ?? (terminal.shellIntegration
       ? '等待可辨識的 Codex 互動指令。'
       : '尚未啟用 Shell Integration，無法讀取提示。');
     const waiting = cmd
@@ -70,7 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const terminalLabel = process.platform === 'win32' && armed && !watching && waitingForIntegration
       ? `終端 #${audit.getTerminalId(terminal)}（${terminal.name}）`
       : '終端：' + terminal.name;
-    const detail = terminalLabel + '\n' + state + '\n'
+    const detail = terminalLabel + '\n' + note + '\n'
       + (armed ? watching ? '正在監看，僅送出單次核准。' : waiting : '此終端使用手動核准。');
     return { label, detail, armed };
   }
@@ -99,7 +114,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (terminal && available) {
       cliItem.description += cli.armed ? ' · 關閉自動核准' : ' · 開啟自動核准';
       cliItem.run = () => {
-        if (vscode.window.activeTerminal === terminal && armedTerminals.has(terminal) === cli.armed) toggle();
+        if (vscode.window.activeTerminal === terminal && (terminals.get(terminal)?.armed ?? false) === cli.armed) toggle();
         else void vscode.window.showInformationMessage('終端狀態已變更，請重新開啟 Codex Auto-Accept 選單。');
       };
     }
@@ -131,41 +146,42 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!disposed) await selection?.run?.();
   }
 
-  function setNote(terminal: vscode.Terminal, reason: string, log = armedTerminals.has(terminal)): void {
-    if (notes.get(terminal) === reason) return;
-    notes.set(terminal, reason);
-    if (log) audit.write('diagnostic', terminal, { sessionId: executions.get(terminal)?.id, reason });
+  function setNote(state: TerminalState, reason: string): void {
+    if (state.note === reason) return;
+    state.note = reason;
+    if (state.armed) audit.write('diagnostic', state.terminal, { sessionId: state.watched?.id, reason });
   }
 
-  function stopWatching(terminal: vscode.Terminal, reason: string, exitCode?: number): void {
-    const record = executions.get(terminal);
+  function stopWatching(state: TerminalState, reason: string, exitCode?: number): void {
+    state.note = reason;
+    const record = state.watched;
     if (!record) return;
     record.session.dispose();
-    executions.delete(terminal);
-    audit.write('session.stopped', terminal, { sessionId: record.id, reason, exitCode });
+    state.watched = undefined;
+    audit.write('session.stopped', state.terminal, { sessionId: record.id, reason, exitCode });
   }
 
-  function disableTerminal(terminal: vscode.Terminal, reason?: string, sessionId = executions.get(terminal)?.id): void {
-    if (armedTerminals.delete(terminal)) audit.write('autoAccept.disabled', terminal, { sessionId, reason });
+  function disableTerminal(state: TerminalState, reason?: string, sessionId = state.watched?.id): void {
+    if (!state.armed) return;
+    state.armed = false;
+    audit.write('autoAccept.disabled', state.terminal, { sessionId, reason });
   }
 
-  function clearCmdStartup(terminal: vscode.Terminal): void {
-    const launch = cmdTerminals.get(terminal);
+  function clearCmdStartup(launch: CmdLaunch | undefined): void {
     if (launch?.startupTimer !== undefined) {
       clearTimeout(launch.startupTimer);
       launch.startupTimer = undefined;
     }
   }
 
-  function failWatching(terminal: vscode.Terminal, reason: string, details: AuditDetails = {}): void {
-    clearCmdStartup(terminal);
-    const launch = cmdTerminals.get(terminal);
+  function failWatching(state: TerminalState, reason: string, details: AuditDetails = {}): void {
+    const launch = state.cmd;
+    clearCmdStartup(launch);
     if (launch) launch.failureReported = true;
-    const sessionId = executions.get(terminal)?.id ?? details.sessionId;
-    audit.write('watch.error', terminal, { ...details, sessionId, reason }, 'error');
-    stopWatching(terminal, reason);
-    disableTerminal(terminal, reason, sessionId);
-    setNote(terminal, reason, false);
+    const sessionId = state.watched?.id ?? details.sessionId;
+    audit.write('watch.error', state.terminal, { ...details, sessionId, reason }, 'error');
+    stopWatching(state, reason);
+    disableTerminal(state, reason, sessionId);
     updateStatus();
     void vscode.window.showWarningMessage('Codex Auto-Accept：' + reason + '；已關閉此終端的自動核准。');
   }
@@ -180,7 +196,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage('Codex Auto-Accept：此 VS Code 不支援 Terminal Shell Integration API。');
       return;
     }
-    let createdTerminal: vscode.Terminal | undefined;
+    let createdState: TerminalState | undefined;
     try {
       const editor = vscode.window.activeTextEditor;
       const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri))
@@ -193,41 +209,42 @@ export function activate(context: vscode.ExtensionContext): void {
         cwd: folder?.uri ?? homedir(),
         isTransient: true,
       });
-      createdTerminal = terminal;
+      const state = terminalState(terminal);
+      createdState = state;
       const launch: CmdLaunch = { started: false };
-      cmdTerminals.set(terminal, launch);
+      state.cmd = launch;
       launch.startupTimer = setTimeout(() => {
         launch.startupTimer = undefined;
-        if (!disposed && cmdTerminals.get(terminal) === launch && !launch.started) {
-          failWatching(terminal, 'CMD 啟動器未能接上 Codex 輸出，請重新執行「以 CMD 啟動 Codex」。');
+        if (!disposed && terminals.get(terminal)?.cmd === launch && !launch.started) {
+          failWatching(state, 'CMD 啟動器未能接上 Codex 輸出，請重新執行「以 CMD 啟動 Codex」。');
         }
       }, CMD_STARTUP_TIMEOUT_MS);
-      setNote(terminal, '正在以 CMD 啟動 Codex，自動核准預設 OFF。', false);
+      state.note = '正在以 CMD 啟動 Codex，自動核准預設 OFF。';
       audit.write('diagnostic', terminal, { reason: '已建立專用 CMD 終端，自動核准預設 OFF。' });
       terminal.show();
     } catch (error) {
       const reason = 'CMD 終端啟動失敗：' + String(error);
-      if (createdTerminal) {
-        clearCmdStartup(createdTerminal);
-        cmdTerminals.delete(createdTerminal);
-        notes.delete(createdTerminal);
-        try { createdTerminal.dispose(); } catch { /* Keep the original startup error. */ }
+      if (createdState) {
+        clearCmdStartup(createdState.cmd);
+        createdState.cmd = undefined;
+        createdState.note = undefined;
+        try { createdState.terminal.dispose(); } catch { /* Keep the original startup error. */ }
       }
-      audit.write('watch.error', createdTerminal, { reason }, 'error');
+      audit.write('watch.error', createdState?.terminal, { reason }, 'error');
       void vscode.window.showWarningMessage('Codex Auto-Accept：' + reason);
     }
   }
 
-  async function offerTerminalProfile(terminal: vscode.Terminal): Promise<void> {
+  async function offerTerminalProfile(state: TerminalState): Promise<void> {
     const action = '選擇終端設定檔';
     try {
       const selected = await vscode.window.showInformationMessage(
-        `終端 #${audit.getTerminalId(terminal)} 的 Shell Integration 尚未就緒。若持續等待，可選擇標準的 PowerShell 7 終端。`, action,
+        `終端 #${audit.getTerminalId(state.terminal)} 的 Shell Integration 尚未就緒。若持續等待，可選擇標準的 PowerShell 7 終端。`, action,
       );
-      if (selected !== action || disposed || !armedTerminals.has(terminal)) return;
+      if (selected !== action || disposed || !state.armed) return;
       await vscode.commands.executeCommand('workbench.action.terminal.newWithProfile');
     } catch {
-      if (!disposed && armedTerminals.has(terminal)) {
+      if (!disposed && state.armed) {
         void vscode.window.showWarningMessage('無法開啟終端設定檔選擇器。請從終端下拉選單選擇 PowerShell 7。');
       }
     }
@@ -245,49 +262,50 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showWarningMessage('Codex Auto-Accept：此 VS Code 不支援 Terminal Shell Integration API。');
       return;
     }
-    const record = executions.get(terminal);
-    if (armedTerminals.has(terminal)) {
-      disableTerminal(terminal);
+    const state = terminalState(terminal);
+    const record = state.watched;
+    if (state.armed) {
+      disableTerminal(state);
     } else {
-      armedTerminals.add(terminal);
+      state.armed = true;
       audit.write('autoAccept.enabled', terminal, { sessionId: record?.id });
       if (record) {
-        setNote(terminal, '正在觀察 Codex 工作階段。', false);
-      } else if (cmdTerminals.has(terminal)) {
-        setNote(terminal, '等待 CMD 啟動器接上 Codex 輸出。');
+        state.note = '正在觀察 Codex 工作階段。';
+      } else if (state.cmd) {
+        setNote(state, '等待 CMD 啟動器接上 Codex 輸出。');
       } else if (!terminal.shellIntegration) {
-        setNote(terminal, '目前終端尚未提供 Shell Integration。');
-        if (process.platform === 'win32') void offerTerminalProfile(terminal);
+        setNote(state, '目前終端尚未提供 Shell Integration。');
+        if (process.platform === 'win32') void offerTerminalProfile(state);
         else void vscode.window.showInformationMessage('Shell Integration 尚未就緒。請在整合就緒後執行 codex。');
       } else {
-        setNote(terminal, '等待下一個可監看的 Codex 指令；請結束目前工作階段後重新執行 codex。');
+        setNote(state, '等待下一個可監看的 Codex 指令；請結束目前工作階段後重新執行 codex。');
       }
     }
-    record?.session.setArmed(armedTerminals.has(terminal));
+    record?.session.setArmed(state.armed);
     updateStatus();
   }
 
   function watch(terminal: vscode.Terminal, execution: vscode.TerminalShellExecution): void {
-    if (disposed || lastExecutions.get(terminal) === execution) return;
-    lastExecutions.set(terminal, execution);
-    if (executions.has(terminal)) {
-      const reason = 'Codex 監看已被另一個指令取代，已取消待送出的核准。';
-      stopWatching(terminal, reason);
-      setNote(terminal, reason, false);
+    if (disposed) return;
+    const state = terminalState(terminal);
+    if (state.lastExecution === execution) return;
+    state.lastExecution = execution;
+    if (state.watched) {
+      stopWatching(state, 'Codex 監看已被另一個指令取代，已取消待送出的核准。');
     }
     const command = identifyCodexCommand(execution.commandLine.value);
     if (!command) {
-      setNote(terminal, execution.commandLine.value
+      setNote(state, execution.commandLine.value
         ? '目前指令不是可辨識的 Codex 互動指令；等待下一個 Codex 工作階段，請重新執行 codex。'
         : 'Shell Integration 尚未提供指令名稱；等待下一個 Codex 工作階段，請重新執行 codex。');
       updateStatus();
       return;
     }
 
-    const cmdLaunch = cmdTerminals.get(terminal);
+    const cmdLaunch = state.cmd;
     if (cmdLaunch) {
       cmdLaunch.started = true;
-      clearCmdStartup(terminal);
+      clearCmdStartup(cmdLaunch);
     }
 
     // read() must be called synchronously in the start event, before any await.
@@ -296,26 +314,26 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       stream = execution.read();
     } catch (error) {
-      failWatching(terminal, '終端輸出讀取失敗，請重新執行 codex：' + String(error), { sessionId });
+      failWatching(state, '終端輸出讀取失敗，請重新執行 codex：' + String(error), { sessionId });
       return;
     }
     let record: WatchedExecution;
     const send = () => {
-      if (disposed || executions.get(terminal) !== record || !armedTerminals.has(terminal)) return false;
+      if (disposed || state.watched !== record || !state.armed) return false;
       terminal.sendText('y', false);
     };
     const report = (event: SessionEvent) => {
-      if (disposed || executions.get(terminal) !== record) return;
+      if (disposed || state.watched !== record) return;
+      if (event.type === 'error') {
+        failWatching(state, event.reason, { kind: event.kind, content: event.content });
+        return;
+      }
       if (event.type === 'accepted') {
         audit.write('approval.sent', terminal, { sessionId: record.id, kind: event.kind, content: event.content });
-        setNote(terminal, '已送出單次核准，等待下一個操作。', false);
+        state.note = '已送出單次核准，等待下一個操作。';
       } else {
-        if (event.type === 'error') {
-          failWatching(terminal, event.reason, { kind: event.kind, content: event.content });
-          return;
-        }
         // The session deduplicates per prompt, including later identical reasons.
-        notes.set(terminal, event.reason);
+        state.note = event.reason;
         audit.write('approval.skipped', terminal, { sessionId: record.id, reason: event.reason }, 'warn');
       }
       updateStatus();
@@ -324,31 +342,29 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       session = new AutoAcceptSession(send, report);
     } catch (error) {
-      failWatching(terminal, '終端 WASM 載入失敗：' + String(error), { sessionId });
+      failWatching(state, '終端 WASM 載入失敗：' + String(error), { sessionId });
       return;
     }
     record = { id: sessionId, execution, session };
-    executions.set(terminal, record);
-    setNote(terminal, '正在觀察 Codex ' + command.mode + ' 工作階段。', false);
+    state.watched = record;
+    state.note = '正在觀察 Codex ' + command.mode + ' 工作階段。';
     audit.write('session.started', terminal, { sessionId, launcher: command.launcher, mode: command.mode });
-    session.setArmed(armedTerminals.has(terminal));
+    session.setArmed(state.armed);
     updateStatus();
 
     void (async () => {
       try {
         for await (const chunk of stream) {
-          if (disposed || executions.get(terminal) !== record) break;
+          if (disposed || state.watched !== record) break;
           session.write(chunk);
         }
-        if (!disposed && executions.get(terminal) === record) {
-          const reason = 'Codex 終端輸出串流已結束，等待下一個工作階段；請重新執行 codex。';
-          stopWatching(terminal, reason);
-          setNote(terminal, reason, false);
+        if (!disposed && state.watched === record) {
+          stopWatching(state, 'Codex 終端輸出串流已結束，等待下一個工作階段；請重新執行 codex。');
           updateStatus();
         }
       } catch (error) {
-        if (!disposed && executions.get(terminal) === record) {
-          failWatching(terminal, '終端輸出讀取失敗，請重新執行 codex：' + String(error));
+        if (!disposed && state.watched === record) {
+          failWatching(state, '終端輸出讀取失敗，請重新執行 codex：' + String(error));
         }
       }
     })();
@@ -362,50 +378,53 @@ export function activate(context: vscode.ExtensionContext): void {
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.startCmd', startCmd));
   subscriptions.push(vscode.window.onDidChangeActiveTerminal(updateStatus));
   subscriptions.push(vscode.window.onDidCloseTerminal(terminal => {
-    const launch = cmdTerminals.get(terminal);
-    clearCmdStartup(terminal);
+    const state = terminals.get(terminal);
+    const launch = state?.cmd;
+    clearCmdStartup(launch);
     const exitCode = terminal.exitStatus?.code;
     const exitReason = terminal.exitStatus?.reason;
-    if (launch && !launch.started && !launch.failureReported &&
+    if (state && launch && !launch.started && !launch.failureReported &&
       (exitReason === vscode.TerminalExitReason.Process || exitReason === vscode.TerminalExitReason.Unknown)) {
       const reason = exitCode === 9009
         ? '找不到可執行的 Codex，請確認 codex.exe 或 codex.cmd 已加入 CMD 的 PATH。'
         : 'CMD 啟動器在接上 Codex 輸出前已結束' + (exitCode === undefined ? '。' : '（結束碼 ' + exitCode + '）。');
-      failWatching(terminal, reason, { exitCode });
+      failWatching(state, reason, { exitCode });
     }
-    const sessionId = executions.get(terminal)?.id;
+    const sessionId = state?.watched?.id;
     const reason = '終端已關閉，已取消待送出的核准。';
-    stopWatching(terminal, reason, exitCode);
-    disableTerminal(terminal, reason, sessionId);
+    if (state) {
+      stopWatching(state, reason, exitCode);
+      disableTerminal(state, reason, sessionId);
+      terminals.delete(terminal);
+    }
     audit.write('terminal.closed', terminal, { sessionId, reason, exitCode });
-    notes.delete(terminal);
-    lastExecutions.delete(terminal);
-    integratedTerminals.delete(terminal);
-    cmdTerminals.delete(terminal);
     updateStatus();
   }));
   if (available) {
     subscriptions.push(vscode.window.onDidStartTerminalShellExecution(event => watch(event.terminal, event.execution)));
     subscriptions.push(vscode.window.onDidEndTerminalShellExecution(event => {
-      if (executions.get(event.terminal)?.execution !== event.execution) return;
+      const state = terminals.get(event.terminal);
+      if (state?.watched?.execution !== event.execution) return;
       const reason = event.exitCode === undefined
         ? 'Codex 監看已中斷，已取消待送出的核准；請重新執行 codex。'
         : 'Codex 指令已結束，等待下一個可監看的工作階段；請重新執行 codex。';
-      stopWatching(event.terminal, reason, event.exitCode);
-      setNote(event.terminal, reason, false);
+      stopWatching(state, reason, event.exitCode);
       updateStatus();
     }));
   } else {
     audit.write('diagnostic', undefined, { reason: '此 VS Code 不支援 Terminal Shell Integration API。' }, 'warn');
     void vscode.window.showWarningMessage('Codex Auto-Accept：請使用支援 Terminal Shell Integration API 的 VS Code。');
   }
-  subscriptions.push(vscode.window.onDidChangeTerminalShellIntegration(event => {
-    if (!integratedTerminals.has(event.terminal)) {
-      integratedTerminals.add(event.terminal);
-      audit.write('shellIntegration.ready', event.terminal, { sessionId: executions.get(event.terminal)?.id });
-      if (!executions.has(event.terminal)) setNote(event.terminal, cmdTerminals.has(event.terminal)
-        ? 'CMD 啟動器已接上，等待 Codex 工作階段。'
-        : 'Shell Integration 已啟用，等待 Codex 工作階段；請重新執行 codex。', false);
+  subscriptions.push(vscode.window.onDidChangeTerminalShellIntegration(({ terminal }) => {
+    const state = terminalState(terminal);
+    if (!state.integrated) {
+      state.integrated = true;
+      audit.write('shellIntegration.ready', terminal, { sessionId: state.watched?.id });
+      if (!state.watched) {
+        state.note = state.cmd
+          ? 'CMD 啟動器已接上，等待 Codex 工作階段。'
+          : 'Shell Integration 已啟用，等待 Codex 工作階段；請重新執行 codex。';
+      }
     }
     updateStatus();
   }));
@@ -414,10 +433,12 @@ export function activate(context: vscode.ExtensionContext): void {
     if (disposed) return;
     disposed = true;
     const reason = '擴充套件已停用，已取消待送出的核准。';
-    for (const terminal of executions.keys()) stopWatching(terminal, reason);
-    for (const terminal of armedTerminals) disableTerminal(terminal, reason);
-    for (const terminal of cmdTerminals.keys()) clearCmdStartup(terminal);
-    cmdTerminals.clear();
+    for (const state of terminals.values()) stopWatching(state, reason);
+    for (const state of terminals.values()) {
+      disableTerminal(state, reason);
+      clearCmdStartup(state.cmd);
+    }
+    terminals.clear();
     audit.write('extension.stopped', undefined, { reason });
     for (const subscription of subscriptions) subscription.dispose();
   };

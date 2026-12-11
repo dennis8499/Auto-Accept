@@ -5,6 +5,7 @@
     "lib": ["ES2020"],
     "outDir": "out",
     "rootDir": "src",
+    "removeComments": true,
     "sourceMap": true,
     "strict": true
   },
