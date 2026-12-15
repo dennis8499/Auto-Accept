@@ -4,8 +4,8 @@ import type * as VSCode from 'vscode';
 import { AuditLog } from './auditLog';
 import { ChatHost, workspaceContains } from './chatHost';
 import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, chatSettingsConflict, CLI_SETTING,
-  configureChat, ownedBridge, restoreChat } from './chatInstall';
-import { isMcpToolKey, localPath, MCP_SKIP_REASONS } from './chatProtocol';
+  configureChat, missingBridge, ownedBridge, restoreChat } from './chatInstall';
+import { isMcpToolKey, localPath, CHAT_SKIP_REASONS } from './chatProtocol';
 import { ConfiguredMcpServer, configuredBinlogPreset, isBinlogPresetTool, scanConfiguredMcp } from './chatMcp';
 import { openMcpMenu } from './chatMcpMenu';
 
@@ -134,7 +134,8 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   function inspectSetup(): ChatSetup {
     const cli = settings.readCli();
     const owned = ownedBridge(root, cli);
-    const canRestore = !!owned;
+    const missing = !owned && missingBridge(root, cli);
+    const canRestore = !!owned || missing;
     const extension = vscode.extensions.getExtension('openai.chatgpt');
     if (!extension) {
       return { label: '找不到', detail: '目前視窗找不到已啟用的官方 Codex 擴充套件（openai.chatgpt）。',
@@ -149,10 +150,14 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
       return { label: '找不到執行檔', detail: detected + '請檢查官方擴充套件內附的 Windows x64 Codex。', canRestore };
     }
     const sync = settings.readSyncExclusions();
-    const conflict = chatSettingsConflict(cli, owned, sync);
+    const conflict = chatSettingsConflict(cli, canRestore, sync);
     if (conflict) return { label: '設定衝突', detail: detected + conflict, canRestore };
     const ready = owned && sync?.includes(CLI_SETTING) && bridgeMatches(owned, bundle, process.execPath);
     const available = { officialDirectory: extension.extensionPath, version, executable: bundle.executable, canRestore };
+    if (missing) {
+      return { ...available, label: '需修復', action: 'configure',
+        detail: detected + '本機轉接器設定檔已遺失。選擇修復設定以重建，或還原為官方預設啟動方式。' };
+    }
     if (ready) {
       return { ...available, installation: owned, label: '等連線', action: 'reload',
         detail: detected + '等待此視窗的官方 Codex Chat 連線。請開啟 Codex 側邊欄，或重新載入 VS Code。' };
@@ -165,10 +170,15 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     const { label, detail, action, canRestore, version } = setup;
     const active = host?.active === true;
     if (host?.connected) {
-      const detected = '官方 Codex ' + version + '。';
+      const detected = version ? '官方 Codex ' + version + '。' : '已連線至官方 Codex。';
+      const review = active && host.hasAutoReview;
+      const skipped = active && host.lastSkip ? ' 上次略過原因為' + CHAT_SKIP_REASONS[host.lastSkip] : '';
+      const monitoring = review ? '此視窗有回合由 Codex 自動審查。外掛只接手交給使用者的合格核准。'
+        : '正在監看此視窗的單次核准。';
       return host.changing
         ? { label: '切換中', detail: detected + '正在更新此視窗的 Chat 開關。', active, canRestore }
-        : { label: active ? 'ON' : 'OFF', detail: detected + (active ? '此視窗會自動送出單次同意。' : '此視窗使用手動核准。'),
+        : { label: review ? 'ON（官方審查中）' : active ? 'ON' : 'OFF',
+          detail: detected + (active ? monitoring + skipped : '此視窗由 Codex 處理核准。'),
           action: 'toggle', active, canRestore };
     }
     if (setup.installation && connectionError) {
@@ -201,7 +211,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
             audit.write('watch.error', undefined, { source: 'chat', reason: connectionError }, 'warn');
             onChange();
           }, allowsMcpTool, diagnostic => audit.write('approval.skipped', undefined, {
-            source: 'chat', kind: 'mcp', ...diagnostic, reason: MCP_SKIP_REASONS[diagnostic.reasonCode],
+            source: 'chat', ...diagnostic, reason: CHAT_SKIP_REASONS[diagnostic.reasonCode],
           }), clearConfiguredScan, () => { void scanMcp(true); });
       }
     } else if (executable) host?.setCodexExecutable(executable);

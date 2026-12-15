@@ -8,7 +8,7 @@ import { readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
 import { isBinlogPresetTool, McpInventoryReader, verifiesBinlogPresetTool } from './chatMcp';
 import { AppServerStatus, asId, asObject, ChatApproval, ChatApprovals, chatInitializeRequest, chatInitializeResult,
-  isMcpToolKey, JsonObject, McpSkipDiagnostic, parseObject, RequestId } from './chatProtocol';
+  isMcpToolKey, JsonObject, ChatSkipDiagnostic, parseObject, RequestId } from './chatProtocol';
 
 const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
 const LAUNCHER_PID = 'CODEX_AUTO_ACCEPT_CHAT_LAUNCHER_PID';
@@ -89,6 +89,7 @@ export class RelayApprovals {
       this.waiting.clear();
       this.sent = new WeakSet<ChatApproval>();
       this.send({ type: 'ack', generation: this.generation });
+      if (this.enabled && this.approvals.hasAutoReview) this.reportReview(true);
       for (const approval of this.approvals.candidates()) this.consider(approval);
       return;
     }
@@ -120,12 +121,15 @@ export class RelayApprovals {
     const { requestId, threadId, turnId, kind, content } = approval;
     const audit = { type: 'sent', requestId, threadId, turnId, kind, content };
     // A record can grow after the operation details are escaped again for the pipe.
-    if (Buffer.byteLength(JSON.stringify(audit)) > MAX_FRAME_BYTES) return;
+    if (Buffer.byteLength(JSON.stringify(audit)) > MAX_FRAME_BYTES) {
+      this.reportSkip({ kind, reasonCode: 'audit_too_large' });
+      return;
+    }
     const ticket = this.nextTicket++;
     this.waiting.set(ticket, { approval, audit });
     // Older hosts ignore MCP permits instead of granting them as ordinary permits.
     this.send({ type: kind === 'mcp' ? 'mcpPermit' : 'permit', generation: this.generation, ticket,
-      cwd: approval.cwd, mcpTool: approval.mcpTool, mcpPresetEligible: approval.mcpPresetEligible });
+      kind, cwd: approval.cwd, mcpTool: approval.mcpTool, mcpPresetEligible: approval.mcpPresetEligible });
   }
 
   invalidateMcpPermits(server?: string): void {
@@ -136,9 +140,13 @@ export class RelayApprovals {
     }
   }
 
-  reportMcpSkip({ reasonCode, cwd, mcpTool }: McpSkipDiagnostic): void {
+  reportReview(automatic: boolean): void {
+    if (this.enabled && this.canWrite()) this.send({ type: 'review', generation: this.generation, automatic });
+  }
+
+  reportSkip({ kind, reasonCode, cwd, mcpTool }: ChatSkipDiagnostic): void {
     if (!this.enabled || !this.canWrite()) return;
-    const message = { type: 'mcpSkipped', generation: this.generation, reasonCode };
+    const message = { type: 'skipped', generation: this.generation, kind, reasonCode };
     const scoped = { ...message, cwd, mcpTool };
     this.send(Buffer.byteLength(JSON.stringify(scoped)) <= MAX_FRAME_BYTES ? scoped : message);
   }
@@ -184,7 +192,8 @@ function relay(): void {
   let status: AppServerStatus | undefined = backend.fromBundle ? undefined : 'source_unverified';
   let initId: RequestId | undefined;
   let defaultLocal = false;
-  const approvals = new ChatApprovals(() => defaultLocal, diagnostic => control?.reportMcpSkip(diagnostic));
+  const approvals = new ChatApprovals(() => defaultLocal, diagnostic => control?.reportSkip(diagnostic),
+    automatic => control?.reportReview(automatic));
   const writeInventoryRequest = (message: JsonObject) => {
     codex.stdin.write(JSON.stringify(message) + '\n', error => { if (error) stop(); });
   };

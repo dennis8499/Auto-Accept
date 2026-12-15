@@ -76,7 +76,7 @@ export function identifyCodexCommand(commandLine: string): CodexCommand | undefi
   } else if (/^npx(?:\.exe|\.cmd|\.ps1)?$/.test(basename)) {
     let packageIndex = 1;
     while (['-y', '--yes', '-q', '--quiet'].includes(words[packageIndex])) packageIndex++;
-    if (!/^@openai\/codex(?:@[a-zA-Z0-9._~^*-]+)?$/.test(words[packageIndex] ?? '')) return undefined;
+    if (!/^@openai\/codex(?:@[a-zA-Z0-9._~^*+-]+)?$/.test(words[packageIndex] ?? '')) return undefined;
     launcher = 'npx';
     args = words.slice(packageIndex + 1);
   } else {

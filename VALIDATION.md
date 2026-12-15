@@ -1,5 +1,17 @@
 # 驗證紀錄
 
+## 2026-12-14 v0.2.10 跨版本相容與安裝修復
+
+在 Windows x64、VS Code `1.150.0` 的隔離設定檔驗證。Chat 與 CLI 都使用本機模擬 Responses 服務及獨立的 `CODEX_HOME`，沒有使用日常帳號或修改日常 VS Code 設定。
+
+- `npm test` 通過 241 項，無略過。涵蓋缺少及未知版本資訊、官方套件移動、遺失轉接器、設定還原、非標準欄位、回合審核者、工作區隔離及略過原因。
+- 官方 Codex Chat `26.1209.41427` 的側邊欄通過 9 項整合檢查。由只剩失效 `chatgpt.cliExecutable` 的狀態重建轉接器，重新載入並驗證 OFF → ON、MCP 清單、雙視窗隔離、啟動器中斷、設定還原及單次送出。Audit Log 有 2 筆指令、1 筆 MCP 核准。
+- PowerShell 與 CMD 的模擬提示通過 48 項整合檢查。另以已安裝的實際 Codex CLI `0.177.4` 在 VS Code 終端通過 4 項檢查，驗證 OFF 保留指令核准、ON 後工具輸出回到測試服務、原生 Output 與單筆核准紀錄。首次啟動的模型選擇由測試程式在 OFF 時處理。
+- `npm run package`、`npm run verify:package` 與 `npm run test:vsix` 通過。最終 VSIX 在隔離 VS Code 中安裝並啟動，PATH 未提供 Node.js 與 .NET SDK，確認命令註冊及終端核准辨識。打包前後的 20 個模組、執行檔、資源與來源說明檔雜湊一致。
+- `codex-auto-accept-0.2.10.vsix` 為 70,342 bytes，SHA-256 為 `2ad2853b3d577e29ade6d0dc311a8409c719d216c9b35aef35bb7f5cb7dd2760`。
+
+此輪實測為上述安裝版本。其他版本相容性以測試資料驗證，未執行登入正式服務的雲端測試。結果位於 `.cache/integration/runs/` 的 `chat`、`cli`、`all` 和 `vsix` 成功紀錄。
+
 ## 2026-12-11 v0.2.9 發行前驗證
 
 - `npm test` 通過 228 項；`npm run package` 與 `npm run verify:package` 通過。VSIX 已在 VS Code `1.150.0` 的隔離設定檔安裝並確認登錄；此項僅驗證安裝，未重新執行隔離視窗中的核准操作。

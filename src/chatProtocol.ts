@@ -50,7 +50,18 @@ function knownFields(object: JsonObject, fields: string[]): boolean {
   return Object.keys(object).every(key => fields.includes(key));
 }
 
-const APPROVAL_SCOPE_FIELDS = ['threadId', 'turnId', 'itemId', 'environmentId', 'reason', 'startedAtMs'];
+// Only ignore presentation metadata. New constraints or permission shapes must
+// remain visible to the official client until their semantics are understood.
+function compatibleFields(params: JsonObject, fields: readonly string[]): boolean {
+  return Object.entries(params).every(([key, value]) => {
+    if (fields.includes(key)) return true;
+    if (['title', 'description', 'displayLabel', 'displayName'].includes(key)) return value == null || typeof value === 'string';
+    if (['startedAtMs', 'createdAtMs'].includes(key)) return value == null || Number.isSafeInteger(value);
+    return false;
+  });
+}
+
+const APPROVAL_SCOPE_FIELDS = ['threadId', 'turnId', 'itemId', 'environmentId', 'reason'];
 const COMMAND_APPROVAL_FIELDS = [...APPROVAL_SCOPE_FIELDS, 'additionalPermissions', 'approvalId', 'availableDecisions',
   'command', 'commandActions', 'cwd', 'kind', 'networkApprovalContext', 'proposedExecpolicyAmendment',
   'proposedNetworkPolicyAmendments'];
@@ -89,30 +100,35 @@ function requestedPermissions(value: unknown): JsonObject | undefined {
   return Object.keys(granted).length ? granted : undefined;
 }
 
-export const MCP_SKIP_REASONS = {
-  turn_unverified: '無法驗證這筆 MCP 請求所屬的回合。',
+export const CHAT_SKIP_REASONS = {
+  turn_unverified: '無法驗證核准所屬的回合或工作目錄。',
   reviewer_not_user: 'Codex 未確認這筆核准由使用者審核。',
-  nonlocal_environment: '無法確認這筆 MCP 請求在本機環境執行。',
-  requires_user_confirmation: '這筆 MCP 核准需要本人確認。',
+  nonlocal_environment: '無法確認這筆請求在本機環境執行。',
+  requires_user_confirmation: '這筆核准需要本人確認。',
+  unsupported_request: '無法辨識核准格式，請在 Codex 側邊欄處理。',
+  missing_single_accept: '指令沒有提供可確認的單次同意選項。',
+  unsupported_permissions: '無法確認要求的權限範圍。',
+  audit_too_large: '操作內容超出核准紀錄大小限制。',
   unsupported_mcp_request: '這筆 MCP 請求的格式不支援自動核准。',
-  workspace_unverified: '無法確認這筆 MCP 請求屬於此視窗的工作區。',
+  workspace_unverified: '無法確認這筆請求屬於此視窗的工作區。',
   tool_not_allowlisted: '此工具未列入 codexAutoAccept.chat.allowedMcpTools。',
   preset_unverified: '無法確認此回合正在使用建議的唯讀 MCP 工具。',
 } as const;
 
-export type McpSkipReason = keyof typeof MCP_SKIP_REASONS;
+export type ChatSkipReason = keyof typeof CHAT_SKIP_REASONS;
 
-export interface McpSkip {
-  reasonCode: McpSkipReason;
+export interface ChatSkip {
+  kind: ApprovalKind | 'unknown';
+  reasonCode: ChatSkipReason;
   mcpTool?: string;
 }
 
-export interface McpSkipDiagnostic extends McpSkip {
+export interface ChatSkipDiagnostic extends ChatSkip {
   cwd?: string;
 }
 
-export function isMcpSkipReason(value: unknown): value is McpSkipReason {
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(MCP_SKIP_REASONS, value);
+export function isChatSkipReason(value: unknown): value is ChatSkipReason {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CHAT_SKIP_REASONS, value);
 }
 
 export function isMcpToolKey(value: unknown): value is string {
@@ -125,7 +141,7 @@ interface McpTool {
 }
 
 type McpToolRequest = { tool: McpTool; presetEligible: boolean; reasonCode?: never }
-  | { tool?: McpTool; presetEligible?: never; reasonCode: McpSkipReason };
+  | { tool?: McpTool; presetEligible?: never; reasonCode: ChatSkipReason };
 
 function mcpToolRequest(params: JsonObject): McpToolRequest {
   const meta = asObject(params._meta);
@@ -144,7 +160,7 @@ function mcpToolRequest(params: JsonObject): McpToolRequest {
   }
   const schema = asObject(params.requestedSchema);
   const properties = asObject(schema?.properties);
-  if (!knownFields(params, MCP_APPROVAL_FIELDS) || (meta.tool_annotations != null && !annotations) || schema?.type !== 'object'
+  if (!compatibleFields(params, MCP_APPROVAL_FIELDS) || (meta.tool_annotations != null && !annotations) || schema?.type !== 'object'
     || !properties || Object.keys(properties).length
     || !knownFields(schema, ['type', 'properties', 'required', 'additionalProperties'])
     || (schema.required != null && (!Array.isArray(schema.required) || schema.required.length !== 0))
@@ -163,6 +179,7 @@ interface Scope {
 interface Turn {
   scope: Scope;
   changes: Map<string, unknown[]>;
+  commands: Map<string, { command: string; cwd: string }>;
 }
 
 interface SettingsChange {
@@ -210,7 +227,15 @@ export class ChatApprovals {
   private tracking = true;
 
   constructor(private readonly defaultLocal: () => boolean,
-    private readonly onMcpSkipped: (diagnostic: McpSkipDiagnostic) => void = () => {}) {}
+    private readonly onSkipped: (diagnostic: ChatSkipDiagnostic) => void = () => {},
+    private readonly onReviewChanged: (automatic: boolean) => void = () => {}) {}
+
+  get hasAutoReview(): boolean {
+    for (const { scope } of this.turns.values()) {
+      if (scope.reviewer === 'autoReview' || scope.reviewer === 'auto_review') return true;
+    }
+    return false;
+  }
 
   observeClient(message: JsonObject): boolean {
     const id = asId(message.id);
@@ -260,7 +285,12 @@ export class ChatApprovals {
       return undefined;
     }
     const params = asObject(message.params);
-    if (!params) return undefined;
+    if (!params) {
+      if (id !== undefined && method.endsWith('/requestApproval')) {
+        this.onSkipped({ kind: 'unknown', reasonCode: 'unsupported_request' });
+      }
+      return undefined;
+    }
     const threadId = asString(params.threadId);
     const turnId = asString(params.turnId);
     if (id !== undefined) return this.observeRequest(method, id, params, threadId, turnId);
@@ -293,11 +323,20 @@ export class ChatApprovals {
     } else if (method === 'serverRequest/resolved') {
       const requestId = asId(params.requestId);
       if (requestId !== undefined && this.pending.has(requestId)) this.finish(requestId);
-    } else if (method === 'item/started' && threadId && turnId) {
+    } else if ((method === 'item/started' || method === 'item/completed') && threadId && turnId) {
       const item = asObject(params.item);
       const itemId = asString(item?.id);
-      if (item?.type === 'fileChange' && itemId && Array.isArray(item.changes)) {
-        this.turns.get(turnKey(threadId, turnId))?.changes.set(itemId, item.changes);
+      const turn = this.turns.get(turnKey(threadId, turnId));
+      if (turn && itemId) {
+        turn.commands.delete(itemId);
+        turn.changes.delete(itemId);
+        if (method === 'item/started' && item?.type === 'fileChange' && Array.isArray(item.changes)) {
+          turn.changes.set(itemId, item.changes);
+        } else if (method === 'item/started' && item?.type === 'commandExecution') {
+          const command = asString(item.command);
+          const cwd = localPath(item.cwd);
+          if (command && cwd) turn.commands.set(itemId, { command, cwd });
+        }
       }
     }
     return undefined;
@@ -391,11 +430,16 @@ export class ChatApprovals {
 
   private startTurn(threadId: string, turnId: string, scope: Scope): void {
     const key = turnKey(threadId, turnId);
-    if (!this.turns.has(key)) this.turns.set(key, { scope, changes: new Map() });
+    if (this.turns.has(key)) return;
+    const previous = this.hasAutoReview;
+    this.turns.set(key, { scope, changes: new Map(), commands: new Map() });
+    if (previous !== this.hasAutoReview) this.onReviewChanged(!previous);
   }
 
   private endTurn(threadId: string, turnId: string, resolved = true): void {
+    const previous = this.hasAutoReview;
     this.turns.delete(turnKey(threadId, turnId));
+    if (previous !== this.hasAutoReview) this.onReviewChanged(!previous);
     for (const [id, approval] of this.pending) {
       if (approval.threadId !== threadId || approval.turnId !== turnId) continue;
       // An IDE request can fail while its original approval card is still live.
@@ -435,11 +479,19 @@ export class ChatApprovals {
     threadId: string | undefined, turnId: string | undefined): ChatApproval | undefined {
     if (this.answered.has(requestId) || this.pending.has(requestId)) return undefined;
     const isMcp = method === 'mcpServer/elicitation/request';
-    const turn = threadId && turnId ? this.turns.get(turnKey(threadId, turnId)) : undefined;
-    if (!threadId || !turnId || !turn?.scope.cwd) {
-      if (isMcp) this.onMcpSkipped({ reasonCode: 'turn_unverified' });
+    if (!isMcp && !method.endsWith('/requestApproval')) return undefined;
+    const type: ChatSkip['kind'] = isMcp ? 'mcp'
+      : method === 'item/fileChange/requestApproval' ? 'edit'
+      : method === 'item/permissions/requestApproval' ? 'permissions'
+      : method === 'item/commandExecution/requestApproval'
+        ? params.networkApprovalContext != null ? 'network' : params.kind === 'writeStdin' ? 'input' : 'command'
+        : 'unknown';
+    const skip = (reasonCode: ChatSkipReason, tool?: string, cwd?: string) => {
+      this.onSkipped(tool ? { kind: type, reasonCode, cwd, mcpTool: tool } : { kind: type, reasonCode });
       return undefined;
-    }
+    };
+    const turn = threadId && turnId ? this.turns.get(turnKey(threadId, turnId)) : undefined;
+    if (!threadId || !turnId || !turn?.scope.cwd) return skip('turn_unverified');
     const { cwd, local, reviewer } = turn.scope;
     const verifiedLocal = local !== false && (params.environmentId != null
       ? params.environmentId === 'local'
@@ -448,10 +500,8 @@ export class ChatApprovals {
     const mcpTool = mcp?.tool && mcp.tool.server + '/' + mcp.tool.tool;
     const skipReason = reviewer !== 'user' ? 'reviewer_not_user'
       : !verifiedLocal ? 'nonlocal_environment' : mcp?.reasonCode;
-    if (skipReason) {
-      if (isMcp) this.onMcpSkipped(mcpTool ? { reasonCode: skipReason, cwd, mcpTool } : { reasonCode: skipReason });
-      return undefined;
-    }
+    if (skipReason) return skip(skipReason, mcpTool, cwd);
+    if (params.confirmationRequired === true || params.kind === 'humanCommand') return skip('requires_user_confirmation');
     const itemId = asString(params.itemId);
     let kind: ApprovalKind;
     let result: JsonObject = { decision: 'accept' };
@@ -462,36 +512,43 @@ export class ChatApprovals {
       result = { action: 'accept', content: null };
       content = { ...mcp.tool };
     } else if (!itemId) {
-      return undefined;
+      return skip('unsupported_request');
     } else if (method === 'item/commandExecution/requestApproval') {
-      if (!knownFields(params, COMMAND_APPROVAL_FIELDS)) return undefined;
-      if (params.kind !== 'command' && params.kind !== 'writeStdin') return undefined;
-      if (!Array.isArray(params.availableDecisions) || !params.availableDecisions.includes('accept')) return undefined;
+      if (!compatibleFields(params, COMMAND_APPROVAL_FIELDS)) return skip('unsupported_request');
+      const started = turn.commands.get(itemId);
+      const commandKind = params.kind ?? (started && 'command');
+      if (commandKind !== 'command' && commandKind !== 'writeStdin') return skip('unsupported_request');
+      if (!Array.isArray(params.availableDecisions) || !params.availableDecisions.includes('accept')) {
+        return skip('missing_single_accept');
+      }
       if (params.networkApprovalContext != null) {
         const network = asObject(params.networkApprovalContext);
-        if (params.kind !== 'command' || !asString(network?.host) || !asString(network?.protocol)) return undefined;
+        if (commandKind !== 'command' || !asString(network?.host) || !asString(network?.protocol)) return skip('unsupported_request');
         kind = 'network';
         content = { reason, host: network?.host, protocol: network?.protocol };
       } else {
-        const command = asString(params.command);
-        const actionCwd = localPath(params.cwd);
-        if (!command || !actionCwd) return undefined;
-        kind = params.kind === 'command' ? 'command' : 'input';
+        const fallback = commandKind === 'command' ? started : undefined;
+        const command = asString(params.command ?? fallback?.command);
+        const actionCwd = localPath(params.cwd ?? fallback?.cwd);
+        if (!command || !actionCwd) return skip('unsupported_request');
+        if (fallback && (params.kind == null || params.command == null || params.cwd == null)
+          && (command !== fallback.command || actionCwd.toLowerCase() !== fallback.cwd.toLowerCase())) return skip('unsupported_request');
+        kind = commandKind === 'command' ? 'command' : 'input';
         content = { reason, command, cwd: actionCwd, additionalPermissions: params.additionalPermissions };
       }
     } else if (method === 'item/fileChange/requestApproval') {
-      if (!knownFields(params, FILE_APPROVAL_FIELDS)) return undefined;
+      if (!compatibleFields(params, FILE_APPROVAL_FIELDS)) return skip('unsupported_request');
       kind = 'edit';
       content = { reason, changes: turn.changes.get(itemId) };
     } else if (method === 'item/permissions/requestApproval') {
-      if (!knownFields(params, PERMISSIONS_APPROVAL_FIELDS)) return undefined;
+      if (!compatibleFields(params, PERMISSIONS_APPROVAL_FIELDS)) return skip('unsupported_request');
       const permissions = requestedPermissions(params.permissions);
-      if (!permissions || !localPath(params.cwd)) return undefined;
+      if (!permissions || !localPath(params.cwd)) return skip('unsupported_permissions');
       kind = 'permissions';
       result = { permissions, scope: 'turn' };
       content = { reason, permissions };
     } else {
-      return undefined;
+      return skip('unsupported_request');
     }
     const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result,
       mcpTool, mcpPresetEligible: mcp?.presetEligible };

@@ -12,6 +12,8 @@ const supported = [
   ["&'C:\\tools\\codex.ps1' --no-daemon", 'direct', 'interactive'],
   ['/usr/local/bin/codex "fix the issue"', 'direct', 'interactive'],
   ['npx @openai/codex', 'npx', 'interactive'],
+  ['npx @openai/codex@future-channel', 'npx', 'interactive'],
+  ['npx @openai/codex@88.7.6-rc.2+build.4', 'npx', 'interactive'],
   ['npx.cmd -y @openai/codex@latest resume --last', 'npx', 'resume'],
   ['npx --yes --quiet @openai/codex@0.162.0-alpha.17.2 fork abc', 'npx', 'fork'],
   ['codex -- "exec"', 'direct', 'interactive'],
@@ -27,6 +29,7 @@ for (const command of [
   'codex\nWrite-Output hello', 'codex > output.txt', 'codex --help', 'codex -V',
   'codex exec "do something"', 'codex e task', 'codex review', 'codex login',
   'codex app-server', 'codex agents', 'codex mcp list', 'codex --model',
+  'codex --version', 'npx @openai/codex@future-channel --version',
   'codex "unterminated', 'codex --config ' + String.fromCharCode(96),
 ]) {
   test('ignores ' + JSON.stringify(command), () => assert.equal(identifyCodexCommand(command), undefined));

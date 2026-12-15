@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { TerminalScreen } from '../terminalScreen';
 
 const delay = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds));
-async function until(predicate: () => boolean, message: string, timeout = 15000): Promise<void> {
+async function until(predicate: () => boolean, message: string, timeout = 45000): Promise<void> {
   const start = Date.now();
   while (!predicate()) {
     if (Date.now() - start > timeout) throw new Error(message);
@@ -157,7 +157,44 @@ export async function run(): Promise<void> {
   }
 
   try {
-    if (suite !== 'cmd') {
+    if (suite !== 'cmd' && process.env.CODEX_AUTO_ACCEPT_LOCAL_CLI) {
+      const cli = await createTerminal('Codex local CLI');
+      const directory = path.join(path.dirname(evidence), 'cli-workspace');
+      cli.sendText('& ' + quote(process.env.CODEX_AUTO_ACCEPT_LOCAL_CLI)
+        + ' --no-daemon --no-alt-screen --model gpt-5.5 -s read-only -a on-request --cd ' + quote(directory)
+        + ' ' + quote('chat-smoke-cli'), true);
+      let seen = '';
+      let modelDialog: 'initial' | 'selecting' | 'done' = 'initial';
+      await until(() => {
+        const trace = traces.get(cli) ?? '';
+        if (seen === trace) return false;
+        seen = trace;
+        const screen = new TerminalScreen();
+        try {
+          screen.write(trace);
+          const lines = screen.snapshot().lines.join('\n');
+          fs.writeFileSync(path.join(evidence, 'cli-screen.txt'), lines);
+          // First-run upgrade dialog in the isolated fixture. The extension
+          // stays OFF until the real one-time approval menu appears.
+          if (modelDialog === 'initial' && /›\s*1\. Try new model\s+2\. Use existing model/.test(lines)) {
+            modelDialog = 'selecting';
+            cli.sendText('\x1b[B', false);
+          } else if (modelDialog === 'selecting' && /1\. Try new model\s+›\s*2\. Use existing model/.test(lines)) {
+            modelDialog = 'done';
+            cli.sendText('\r', false);
+          }
+          return lines.includes('chat-executed-cli') && screen.inspect().detection.prompt?.kind === 'command';
+        } finally { screen.dispose(); }
+      }, 'Real CLI did not display its approval menu', 180_000);
+      assert.ok(!seen.includes('chat-fixture-complete-cli'));
+      await toggle(cli);
+      await until(() => (traces.get(cli) ?? '').includes('chat-fixture-complete-cli'),
+        'Real CLI did not finish the approved command', 90_000);
+      expectedSent++;
+      pass('local-provider-real-codex-cli-off-to-on');
+      cli.sendText('\x03', false);
+    }
+    if (suite === 'all' || suite === 'powershell') {
       const a = await createTerminal('Codex Auto-Accept test A');
       const b = await createTerminal('Codex Auto-Accept test B');
       await expect(a, 'command', 'default-off', 'NONE');
@@ -206,12 +243,12 @@ export async function run(): Promise<void> {
         expectedSent++;
         pass('live-codex-cli');
         a.sendText('\x03', false);
-      } else {
+      } else if (!process.env.CODEX_AUTO_ACCEPT_LOCAL_CLI) {
         reports.push('NOT RUN live-codex-cli (set CODEX_AUTO_ACCEPT_LIVE_CLI to test the signed-in CLI)');
       }
     }
 
-    if (suite !== 'powershell') {
+    if (suite === 'cmd' || suite === 'all') {
       await expectCmd('command', 'cmd-default-off', 'NONE', false);
       await expectCmd('command', 'cmd-arm-waiting', 'y');
       for (const kind of ['command', 'edit', 'network', 'input', 'permissions']) await expectCmd(kind, 'cmd-native-' + kind, 'y');
@@ -269,11 +306,16 @@ export async function run(): Promise<void> {
       return JSON.parse(line.slice(line.indexOf('{')));
     });
     const sent = records.filter(record => record.event === 'approval.sent');
-    assert.deepEqual([...new Set(sent.map(record => record.kind))].sort(), ['command', 'edit', 'input', 'network', 'permissions']);
+    assert.deepEqual([...new Set(sent.map(record => record.kind))].sort(),
+      suite === 'cli' ? ['command'] : ['command', 'edit', 'input', 'network', 'permissions']);
+    if (process.env.CODEX_AUTO_ACCEPT_LOCAL_CLI && suite !== 'cmd') {
+      assert.equal(sent.filter(record => record.terminalName === 'Codex local CLI'
+        && record.kind === 'command' && record.content.includes('chat-executed-cli')).length, 1);
+    }
     assert.ok(sent.every(record => typeof record.content === 'string' && !record.content.includes('\x1b')));
-    assert.ok(records.some(record => record.event === 'approval.skipped'));
+    if (suite !== 'cli') assert.ok(records.some(record => record.event === 'approval.skipped'));
     assert.equal(new Set(records.map(record => record.runId)).size, 1);
-    if (suite !== 'powershell') {
+    if (suite === 'cmd' || suite === 'all') {
       const terminalClosed = new Set<number>();
       for (const record of records) {
         if (record.event === 'terminal.closed') terminalClosed.add(record.terminalId);

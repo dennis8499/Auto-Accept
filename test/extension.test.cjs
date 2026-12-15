@@ -382,6 +382,16 @@ test('The Chat menu updates when the official extension or CLI settings change',
   assert.match(h.status.text, /Chat 設定衝突$/);
   assert.match(h.status.tooltip, /chatgpt\.cliExecutable/);
 
+  chatSetup.settings['chatgpt.cliExecutable'] = path.join(chatSetup.storage, 'chat', 'v1-2Su2FM', 'chat-launcher.exe');
+  h.events.configuration.fire({ affectsConfiguration: key => key === 'chatgpt.cliExecutable' });
+  assert.match(h.status.text, /Chat 需修復$/);
+  const repair = h.openMenu();
+  const actions = h.quickPicks.at(-1);
+  assert.match(actions.items[1].description, /修復設定/);
+  assert.ok(actions.items.some(item => item.label === '還原 Codex Chat 設定'));
+  actions.choose(undefined);
+  await repair;
+
   chatSetup.settings['chatgpt.cliExecutable'] = undefined;
   fs.unlinkSync(path.join(bin, 'codex.exe'));
   h.events.extensions.fire();

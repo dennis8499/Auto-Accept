@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { equalPath } from './chatInstall';
 import { ChatPeer, authenticateChatPeer, chatPipe } from './chatIpc';
 import { McpServerInventory, readMcpInventory } from './chatMcp';
-import { AppServerStatus, asId, isMcpSkipReason, isMcpToolKey, JsonObject, localPath, McpSkip } from './chatProtocol';
+import { AppServerStatus, asId, isChatSkipReason, isMcpToolKey, JsonObject, localPath, ChatSkip } from './chatProtocol';
 import type { ApprovalKind } from './approvalPrompt';
 
 export interface ChatAudit {
@@ -36,6 +36,7 @@ interface McpPresetCheck {
 
 interface ReadyPeer {
   generation: number;
+  automaticReview?: boolean;
   inventory?: PeerInventory;
   unavailableServers?: Set<string>;
   presetCheck?: McpPresetCheck;
@@ -68,13 +69,14 @@ export class ChatHost {
   private enabled = false;
   private committed = false;
   private closed = false;
+  private lastSkipReason?: ChatSkip['reasonCode'];
 
   constructor(secret: string, pid: number, private codexExecutable: string,
     private readonly workspaceIncludes: (cwd: string) => boolean,
     private readonly onChange: () => void, private readonly onAudit: (message: ChatAudit) => void,
     onError: () => void, private readonly allowsMcpTool:
       (tool: string, cwd: string, verified?: boolean) => boolean | 'verify' = () => false,
-    private readonly onMcpSkipped: (diagnostic: McpSkip) => void = () => {},
+    private readonly onSkipped: (diagnostic: ChatSkip) => void = () => {},
     private readonly onMcpInvalidated: () => void = () => {},
     private readonly onMcpConfigChanged: () => void = () => {}) {
     this.server = createServer(socket => {
@@ -108,6 +110,8 @@ export class ChatHost {
 
   get connected(): boolean { return this.peers.size > 0; }
   get active(): boolean { return this.committed; }
+  get hasAutoReview(): boolean { return [...this.peers.values()].some(peer => peer.automaticReview); }
+  get lastSkip(): ChatSkip['reasonCode'] | undefined { return this.lastSkipReason; }
   get changing(): boolean { return [...this.peers.values()].some(state => state.generation !== this.generation); }
   get sessionIssue(): Exclude<AppServerStatus, 'ready'> | undefined { return this.sessionIssues.values().next().value; }
   get scanningMcp(): boolean { return [...this.peers.values()].some(state => state.inventory?.timer !== undefined); }
@@ -228,10 +232,12 @@ export class ChatHost {
 
   private setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    this.lastSkipReason = undefined;
     this.generation++;
     clearTimeout(this.timer);
     for (const [peer, state] of this.peers) {
       state.presetCheck = undefined;
+      state.automaticReview = false;
       peer.send({ type: 'state', generation: this.generation, enabled });
     }
     if (this.connected) {
@@ -244,6 +250,12 @@ export class ChatHost {
     } else {
       this.committed = false;
     }
+    this.onChange();
+  }
+
+  private recordSkip(diagnostic: ChatSkip): void {
+    this.lastSkipReason = diagnostic.reasonCode;
+    this.onSkipped(diagnostic);
     this.onChange();
   }
 
@@ -291,12 +303,20 @@ export class ChatHost {
     } else if (message.type === 'permit' && typeof message.ticket === 'number') {
       const allowed = armed && typeof message.cwd === 'string' && this.workspaceIncludes(message.cwd);
       peer.send({ type: 'permit', generation: message.generation, ticket: message.ticket, allowed });
+      if (armed && !allowed && APPROVAL_KINDS.includes(message.kind as ApprovalKind)) {
+        this.recordSkip({ kind: message.kind as ApprovalKind, reasonCode: 'workspace_unverified' });
+      }
     } else if (message.type === 'mcpPermit' || message.type === 'mcpPresetResult') {
       this.receiveMcpPermit(peer, state, message, armed);
-    } else if (message.type === 'mcpSkipped' && armed && isMcpSkipReason(message.reasonCode)) {
+    } else if (message.type === 'review' && armed && typeof message.automatic === 'boolean') {
+      state.automaticReview = message.automatic;
+      this.onChange();
+    } else if (message.type === 'skipped' && armed && isChatSkipReason(message.reasonCode)) {
+      if (message.kind !== 'unknown' && !APPROVAL_KINDS.includes(message.kind as ApprovalKind)) return;
+      const kind = message.kind as ChatSkip['kind'];
       const { reasonCode, cwd, mcpTool } = message;
-      const canIdentify = isMcpToolKey(mcpTool) && typeof cwd === 'string' && this.workspaceIncludes(cwd);
-      this.onMcpSkipped(canIdentify ? { reasonCode, mcpTool } : { reasonCode });
+      const canIdentify = kind === 'mcp' && isMcpToolKey(mcpTool) && typeof cwd === 'string' && this.workspaceIncludes(cwd);
+      this.recordSkip(canIdentify ? { kind, reasonCode, mcpTool } : { kind, reasonCode });
     } else if (message.type === 'sent') {
       const { requestId, threadId, turnId, kind, content } = message;
       if (asId(requestId) !== undefined && typeof threadId === 'string' && typeof turnId === 'string'
@@ -349,8 +369,8 @@ export class ChatHost {
     }
     peer.send({ type: 'permit', generation, ticket, allowed: decision === true });
     if (armed && decision !== true && isMcpToolKey(key)) {
-      this.onMcpSkipped(!inWorkspace ? { reasonCode: 'workspace_unverified' }
-        : { reasonCode: isResult || decision === 'verify' ? 'preset_unverified' : 'tool_not_allowlisted', mcpTool: key });
+      this.recordSkip(!inWorkspace ? { kind: 'mcp', reasonCode: 'workspace_unverified' }
+        : { kind: 'mcp', reasonCode: isResult || decision === 'verify' ? 'preset_unverified' : 'tool_not_allowlisted', mcpTool: key });
     }
   }
 }

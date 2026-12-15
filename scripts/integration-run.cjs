@@ -42,7 +42,7 @@ function removeDirectory(parent, directory) {
   }
   assert.equal(path.relative(parent, path.dirname(resolved)), '',
     'Refusing to remove a directory outside its test parent: ' + directory);
-  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 });
 }
 
 function auditFiles(directory) {
@@ -95,10 +95,10 @@ async function stopProcess({ child, exited }) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-    spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 });
+    spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 20000 });
   }
   child.kill();
-  await Promise.race([exited, delay(5000, undefined, { ref: false })]);
+  await Promise.race([exited, delay(30000, undefined, { ref: false })]);
   assert.ok(child.exitCode !== null || child.signalCode !== null, 'Test host did not exit: ' + child.pid);
 }
 

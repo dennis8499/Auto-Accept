@@ -4,10 +4,12 @@ const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const { stageExtension, vscodeExecutable, waitForExit, withIntegrationRun } = require('./integration-run.cjs');
 const { approval, frame, FOOTER } = require('../test/helpers.cjs');
+const { startProvider, writeProviderConfig } = require('../test/fixtures/chat-provider.cjs');
 
 const root = path.resolve(__dirname, '..');
 const suite = process.env.CODEX_AUTO_ACCEPT_SUITE || (process.platform === 'win32' ? 'all' : 'powershell');
-assert.ok(['all', 'powershell', 'cmd'].includes(suite), 'CODEX_AUTO_ACCEPT_SUITE must be all, powershell, or cmd');
+assert.ok(['all', 'powershell', 'cmd', 'cli'].includes(suite), 'CODEX_AUTO_ACCEPT_SUITE must be all, powershell, cmd, or cli');
+if (suite === 'cli') assert.ok(process.env.CODEX_AUTO_ACCEPT_LOCAL_CLI, 'The cli suite requires CODEX_AUTO_ACCEPT_LOCAL_CLI');
 
 function prepareRun(base, evidence) {
   const workspace = path.join(base, 'workspace space & %UNEXPANDED_TEST% ! ^ (中文)');
@@ -38,7 +40,7 @@ function prepareRun(base, evidence) {
       ConvertTo-Json -Compress | Set-Content -LiteralPath $env:CODEX_AUTO_ACCEPT_TEST_RESULT -Encoding UTF8
   }
   `, 'utf8');
-  if (suite !== 'powershell') {
+  if (suite === 'all' || suite === 'cmd') {
     assert.equal(process.platform, 'win32', 'The CMD integration suite requires Windows');
     assert.ok(fs.existsSync(pwsh), 'PowerShell fixture executable must exist: ' + pwsh);
     if (!process.env.CODEX_AUTO_ACCEPT_CMD_TEST_BIN) fs.writeFileSync(path.join(cmdBin, 'codex.cmd'), [
@@ -110,14 +112,7 @@ function prepareRun(base, evidence) {
 withIntegrationRun(root, suite, async ({ base, evidence, logs, signal, launch }) => {
   const code = vscodeExecutable();
   const { workspace, extensionRoot, cmdBin, exeBin, emptyBin, cmdFixture, pwsh } = prepareRun(base, evidence);
-  const execution = launch(code, [
-    workspace, '--new-window', '--disable-extensions', '--disable-gpu',
-    '--no-sandbox', '--disable-gpu-sandbox', '--disable-updates', '--skip-welcome', '--skip-release-notes',
-    '--no-cached-data', '--disable-workspace-trust',
-    '--user-data-dir=' + path.join(base, 'vscode'), '--extensions-dir=' + path.join(base, 'extensions'),
-    '--extensionDevelopmentPath=' + extensionRoot,
-    '--extensionTestsPath=' + path.join(extensionRoot, 'out', 'test', 'integration.js'),
-  ], {
+  const env = {
     ...process.env,
     CODEX_AUTO_ACCEPT_ROOT: root,
     CODEX_AUTO_ACCEPT_TEST_DIR: evidence,
@@ -129,8 +124,39 @@ withIntegrationRun(root, suite, async ({ base, evidence, logs, signal, launch })
     CODEX_AUTO_ACCEPT_TEST_PWSH: pwsh,
     CODEX_AUTO_ACCEPT_LOG_ROOT: logs,
     CODEX_AUTO_ACCEPT_PWSH: pwsh,
-  });
-  const exit = await waitForExit(execution.exited, signal);
+  };
+  let provider;
+  let exit;
+  try {
+    if (suite !== 'cmd' && env.CODEX_AUTO_ACCEPT_LOCAL_CLI) {
+      assert.ok(!env.CODEX_AUTO_ACCEPT_LIVE_CLI, 'Run the local and signed-in CLI tests separately');
+      const cwd = path.join(base, 'cli-workspace');
+      fs.mkdirSync(cwd);
+      provider = await startProvider();
+      env.CODEX_HOME = path.join(base, 'codex');
+      for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CHATGPT_AUTH_TOKEN', 'CODEX_EXEC_SERVER_URL']) delete env[key];
+      Object.assign(env, { HTTP_PROXY: provider.proxy, HTTPS_PROXY: provider.proxy, ALL_PROXY: provider.proxy,
+        NO_PROXY: '127.0.0.1,localhost' });
+      writeProviderConfig(env.CODEX_HOME, provider.url);
+      fs.appendFileSync(path.join(env.CODEX_HOME, 'config.toml'),
+        '\n[projects.' + JSON.stringify(cwd) + ']\ntrust_level = "trusted"\n');
+    }
+    const execution = launch(code, [
+      workspace, '--new-window', '--disable-extensions', '--disable-gpu',
+      '--no-sandbox', '--disable-gpu-sandbox', '--disable-updates', '--skip-welcome', '--skip-release-notes',
+      '--no-cached-data', '--disable-workspace-trust',
+      '--user-data-dir=' + path.join(base, 'vscode'), '--extensions-dir=' + path.join(base, 'extensions'),
+      '--shared-data-dir=' + path.join(base, 'shared'),
+      '--extensionDevelopmentPath=' + extensionRoot,
+      '--extensionTestsPath=' + path.join(extensionRoot, 'out', 'test', 'integration.js'),
+    ], env);
+    exit = await waitForExit(execution.exited, signal);
+    if (provider && exit.code === 0) {
+      assert.equal(provider.requests.filter(request => request.label === 'cli'
+        && JSON.stringify(request.output)?.includes('chat-executed-cli')).length, 1,
+        'The local Responses fixture must receive the actual CLI tool output once');
+    }
+  } finally { provider?.dispose(); }
   const results = path.join(evidence, 'results.txt');
   if (fs.existsSync(results)) process.stdout.write(fs.readFileSync(results, 'utf8'));
   const pointer = path.join(evidence, 'audit-log-path.txt');

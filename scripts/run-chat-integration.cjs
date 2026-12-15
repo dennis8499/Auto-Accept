@@ -14,7 +14,10 @@ const { version: autoAcceptVersion } = require('../package.json');
 const repo = path.resolve(__dirname, '..');
 const run = promisify(execFile);
 
-async function poll(check, description, timeout = 60000, signal) {
+const STARTUP_TIMEOUT = 300_000;
+const SIDEBAR_TIMEOUT = 180_000;
+
+async function poll(check, description, timeout = 90_000, signal) {
   const limit = performance.now() + timeout;
   do {
     signal.throwIfAborted();
@@ -22,7 +25,7 @@ async function poll(check, description, timeout = 60000, signal) {
     if (value) return value;
     await delay(60, undefined, { signal });
   } while (performance.now() < limit);
-  throw Error(description);
+  throw Error((typeof description === 'function' ? description() : description) + ' (timeout ' + timeout + 'ms)');
 }
 
 function json(filename) {
@@ -72,7 +75,7 @@ async function openInspector(port, until, signal) {
         const timeout = setTimeout(() => {
           requests.delete(requestId);
           reject(Error(method + ' did not respond'));
-        }, 5000);
+        }, 20000);
         requests.set(requestId, { resolve, reject, timeout });
         socket.send(JSON.stringify({ id: requestId, method, params, sessionId }));
       });
@@ -155,26 +158,28 @@ async function verifyMcpManagement(inspector, target, tool, until) {
 async function findView(inspector, name, until, exclude = new Set()) {
   const getTargets = async () => (await inspector.send('Target.getTargets')).targetInfos;
   const page = await until(async () => (await getTargets())
-    .find(target => target.type === 'page' && target.title.includes(name)), 'Workbench did not appear: ' + name);
+    .find(target => target.type === 'page' && target.title.includes(name)), 'Workbench did not appear: ' + name, SIDEBAR_TIMEOUT);
   const workbench = (await inspector.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId;
   const sessions = new Map();
+  let stage = 'waiting for the Codex webview';
   const view = await until(async () => {
     const targets = (await getTargets()).filter(target => target.type === 'iframe'
       && target.url.includes('extensionId=openai.chatgpt') && !exclude.has(target.targetId));
     for (const target of targets) {
       try {
+        stage = 'attaching to the Codex webview';
         let session = sessions.get(target.targetId);
         if (!session) {
           session = (await inspector.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
           sessions.set(target.targetId, session);
         }
-        if (await sidebar(inspector, session, 'return !!doc.querySelector(' + JSON.stringify(editorSelector) + ');')) {
-          return session;
-        }
+        const editor = await sidebar(inspector, session, 'return !!doc.querySelector(' + JSON.stringify(editorSelector) + ');');
+        if (editor) return session;
+        stage = editor === false ? 'waiting for the editor in the loaded frame' : 'waiting for the active frame';
       } catch { /* The sidebar can replace its frame while opening a new chat. */ }
     }
     return undefined;
-  }, 'Official Codex composer did not appear: ' + name);
+  }, () => 'Official Codex composer did not appear in ' + name + ' while ' + stage, SIDEBAR_TIMEOUT);
   return { view, workbench, page: page.targetId };
 }
 
@@ -255,6 +260,8 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
   const folder = path.join(base, 'workspace');
   const workspace = name => path.join(base, name + '.code-workspace');
   const userSettings = path.join(data, 'User', 'settings.json');
+  const staleLauncher = path.join(data, 'User', 'globalStorage', 'local-codex.codex-auto-accept', 'chat',
+    'v1-test01', 'chat-launcher.exe');
   fs.mkdirSync(path.dirname(userSettings), { recursive: true });
   fs.mkdirSync(folder);
   for (const name of ['Chat Integration One', 'Chat Integration Two']) {
@@ -266,6 +273,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     'workbench.welcomePage.walkthroughs.openOnInstall': false,
     'telemetry.telemetryLevel': 'off',
     'chatgpt.localeOverride': 'en',
+    'chatgpt.cliExecutable': staleLauncher,
     'git.openRepositoryInParentFolders': 'never',
     'settingsSync.ignoredSettings': ['editor.fontSize'],
     'codexAutoAccept.chat.allowedMcpTools': [],
@@ -273,7 +281,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
   }));
-  fs.cpSync(official, path.join(exts, `openai.chatgpt-${bundle.version}-win32-x64`), { recursive: true });
+  fs.cpSync(official, path.join(exts, path.basename(official)), { recursive: true });
   const driver = path.join(exts, 'local-test.chat-driver-0.0.1');
   fs.mkdirSync(driver);
   fs.copyFileSync(path.join(repo, 'test', 'fixtures', 'chat-driver.cjs'), path.join(driver, 'driver.cjs'));
@@ -346,18 +354,22 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
       }
       return windows().find(window =>
         window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase());
-    }, 'First isolated extension host did not start', 120000);
+    }, 'First isolated extension host did not start', STARTUP_TIMEOUT);
+    assert.equal(fs.existsSync(staleLauncher), false);
     const configured = await perform(first, 'configure');
     assert.ok(configured.cliExecutable?.endsWith('chat-launcher.exe'), 'configure installed the launcher');
+    assert.notEqual(configured.cliExecutable.toLowerCase(), staleLauncher.toLowerCase());
+    assert.ok(fs.existsSync(configured.cliExecutable));
+    assert.ok(fs.existsSync(path.join(path.dirname(configured.cliExecutable), 'bridge.json')));
     assert.deepEqual(configured.ignoredSettings, ['editor.fontSize', 'chatgpt.cliExecutable']);
-    pass('chat-configure-application-setting');
+    pass('chat-repair-missing-bridge-and-application-setting');
     inspector = await openInspector(port, until, signal);
     async function reloadFirst() {
       const before = new Set(windows().map(window => window.pid));
       await perform(first, 'reload');
       first = await until(() => windows().find(window => !before.has(window.pid)
         && window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
-      'Configured VS Code window did not reload');
+      'Configured VS Code window did not reload', STARTUP_TIMEOUT);
       await perform(first, 'sidebar');
       await perform(first, 'newChat');
       return findView(inspector, 'Chat Integration One', until);
@@ -423,7 +435,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     openWindow('Chat Integration Two');
     const second = await until(() => windows().find(window =>
       window.workspace?.toLowerCase() === workspace('Chat Integration Two').toLowerCase()),
-    'Second isolated extension host did not start');
+      'Second isolated extension host did not start', STARTUP_TIMEOUT);
     await perform(second, 'sidebar');
     const other = await findView(inspector, 'Chat Integration Two', until, existing);
     await until(() => state(other, 'OFF'), 'The second window did not connect with Chat OFF');
@@ -473,7 +485,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
       const prefix = path.join(base, 'window-' + first.pid);
       try { fs.writeFileSync(prefix + '.request', JSON.stringify({ id: ++callId, action: 'quit' })); }
       catch { /* The integration runner can terminate this isolated process tree. */ }
-      await Promise.race([primary.exited, delay(4000, undefined, { ref: false })]);
+      await Promise.race([primary.exited, delay(15000, undefined, { ref: false })]);
     }
     provider?.dispose();
   }

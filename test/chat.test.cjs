@@ -25,8 +25,8 @@ function startTurn(tracker, { clientId = 8, id = turnId, ...options } = {}) {
 }
 
 function tracker({ reviewer = 'user', environments = [{ environmentId: 'local', cwd }], defaultLocal = true,
-  onMcpSkipped } = {}) {
-  const current = new ChatApprovals(() => defaultLocal, onMcpSkipped);
+  onSkipped, onReviewChanged } = {}) {
+  const current = new ChatApprovals(() => defaultLocal, onSkipped, onReviewChanged);
   current.observeClient({ id: 6, method: 'thread/start', params: { cwd } });
   current.observeServer({ id: 6, result: {
     thread: { id: threadId, cwd, environments }, cwd, approvalsReviewer: reviewer,
@@ -62,6 +62,7 @@ test('Chat recognizes a matching App Server handshake with independent client an
   assert.deepEqual(chatInitializeResult({ id, result }, id), { codexHome: cwd });
   assert.deepEqual(chatInitializeResult({ id, result: { userAgent: result.userAgent } }, id), { codexHome: undefined });
   assert.equal(chatInitializeRequest({ ...initialize, params: {} }), undefined);
+  assert.equal(chatInitializeRequest({ ...initialize, params: { clientInfo: { name: 'codex_vscode' } } }), id);
   assert.equal(chatInitializeResult({ id: 'unrelated', result }, id), undefined);
   assert.equal(chatInitializeResult({ id, result, error: { code: -32600 } }, id), undefined);
   assert.equal(chatInitializeResult({ id, result: { ...result, platformOs: 'linux' } }, id), undefined);
@@ -118,6 +119,70 @@ test('Chat forwards managed checkpoints user input MCP and unknown permission pr
   assert.equal(tracker({ reviewer: 'autoReview' }).observeServer(request()), undefined);
 });
 
+test('Chat tolerates display metadata but leaves unknown conditions and malformed data manual', () => {
+  const current = tracker();
+  const extra = { displayLabel: '本次同意', title: 'New UI', description: null, createdAtMs: 123 };
+  assert.equal(current.observeServer(request(commandMethod, 21, extra)).kind, 'command');
+  assert.equal(current.observeServer(request('item/fileChange/requestApproval', 22, extra)).kind, 'edit');
+  assert.equal(current.observeServer(request('item/permissions/requestApproval', 23, { ...extra, cwd,
+    permissions: { network: { enabled: true } } })).kind, 'permissions');
+  assert.equal(current.observeServer(mcpRequest(24, extra)).kind, 'mcp');
+  assert.equal(current.observeServer(request(commandMethod, 25, { displayLabel: { requiresConfirmation: true } })), undefined);
+  assert.equal(current.observeServer(request(commandMethod, 26, { futureCondition: true })), undefined);
+});
+
+test('Chat only supplements a command from a matching live item in the same turn', () => {
+  const current = tracker();
+  const item = { type: 'commandExecution', id: 'item-1', command: 'Write-Output ok', cwd };
+  const sparse = { kind: undefined, command: undefined, cwd: undefined };
+  const started = { method: 'item/started', params: { threadId, turnId, item } };
+  assert.equal(current.observeServer(request(commandMethod, 10, sparse)), undefined);
+  current.observeServer(started);
+  assert.equal(current.observeServer(request(commandMethod, 11, { ...sparse, itemId: 'other' })), undefined);
+  assert.equal(current.observeServer(request(commandMethod, 12, { ...sparse, command: 'different' })), undefined);
+  assert.equal(current.observeServer(request(commandMethod, 13, { ...sparse, kind: 'humanCommand' })), undefined);
+  assert.equal(current.observeServer(request(commandMethod, 14, { ...sparse, availableDecisions: undefined })), undefined);
+  const approval = current.observeServer(request(commandMethod, 15, sparse));
+  assert.equal(approval.kind, 'command');
+  assert.equal(JSON.parse(approval.content).command, item.command);
+  current.observeServer({ ...started, method: 'item/completed' });
+  assert.equal(current.observeServer(request(commandMethod, 16, sparse)), undefined);
+});
+
+test('Chat reports why each unsupported approval is manual, without recording the operation', () => {
+  const skipped = [];
+  const current = tracker({ onSkipped: entry => skipped.push(entry) });
+  const cases = [
+    [request(commandMethod, 1, { turnId: 'other' }), 'command', 'turn_unverified'],
+    [request(commandMethod, 2, { availableDecisions: ['acceptForSession'] }), 'command', 'missing_single_accept'],
+    [request(commandMethod, 3, { kind: 'writeStdin', environmentId: 'remote' }), 'input', 'nonlocal_environment'],
+    [request(commandMethod, 4, { networkApprovalContext: { host: 'example.invalid' } }), 'network', 'unsupported_request'],
+    [request('item/fileChange/requestApproval', 5, { confirmationRequired: true }), 'edit', 'requires_user_confirmation'],
+    [request('item/permissions/requestApproval', 6, { permissions: { newGrant: true } }), 'permissions', 'unsupported_permissions'],
+    [request('item/other/requestApproval', 7), 'unknown', 'unsupported_request'],
+  ];
+  for (const [frame, kind, reasonCode] of cases) {
+    assert.equal(current.observeServer(frame), undefined);
+    assert.deepEqual(skipped.pop(), { kind, reasonCode });
+    assert.equal(current.observeClient({ id: frame.id, result: {} }), true);
+  }
+  assert.deepEqual([...current.candidates()], []);
+});
+
+test('Chat reports concurrent automatic reviews until the last reviewed turn ends', () => {
+  const skipped = [], states = [];
+  const current = tracker({ reviewer: 'autoReview', onSkipped: d => skipped.push(d), onReviewChanged: s => states.push(s) });
+  assert.equal(current.hasAutoReview, true);
+  assert.equal(current.observeServer(request()), undefined);
+  assert.deepEqual(skipped, [{ kind: 'command', reasonCode: 'reviewer_not_user' }]);
+  startTurn(current, { clientId: 9, id: 'next', approvalsReviewer: 'auto_review' });
+  current.observeServer({ method: 'turn/completed', params: { threadId, turnId } });
+  assert.equal(current.hasAutoReview, true);
+  current.observeServer({ method: 'turn/completed', params: { threadId, turnId: 'next' } });
+  assert.deepEqual(states, [true, false]);
+  assert.equal(current.hasAutoReview, false);
+});
+
 test('Chat leaves approval requests with unfamiliar fields available for manual approval', () => {
   const current = tracker();
   for (const message of [
@@ -163,14 +228,14 @@ test('Chat reports why MCP requests remain available for manual input', () => {
   ];
   for (const [extra, options, expected] of reasons) {
     const skipped = [];
-    const current = tracker({ ...options, onMcpSkipped: reason => skipped.push(reason) });
+    const current = tracker({ ...options, onSkipped: reason => skipped.push(reason) });
     const frame = mcpRequest(30, extra);
     assert.equal(current.observeServer(frame), undefined);
-    assert.deepEqual(skipped, [expected]);
+    assert.deepEqual(skipped, [{ kind: 'mcp', ...expected }]);
     assert.equal(current.observeClient({ id: 30, result: { action: 'decline', content: null } }), true);
   }
   const skipped = [];
-  const current = tracker({ onMcpSkipped: reason => skipped.push(reason) });
+  const current = tracker({ onSkipped: reason => skipped.push(reason) });
   assert.equal(current.observeServer(request('item/tool/requestUserInput')), undefined);
   assert.equal(current.observeServer(mcpRequest())?.mcpTool, tool.mcpTool);
   assert.equal(current.observeServer(mcpRequest()), undefined);
@@ -422,7 +487,8 @@ test('Chat leaves a file approval manual if its audit record would exceed the pi
   assert.ok(Buffer.byteLength(JSON.stringify(change)) < MAX_FRAME_BYTES);
   current.observeServer(change);
   relay.consider(current.observeServer(request('item/fileChange/requestApproval')));
-  assert.deepEqual(delivered, [{ type: 'ack', generation: 1 }]);
+  assert.deepEqual(delivered, [{ type: 'ack', generation: 1 },
+    { type: 'skipped', generation: 1, kind: 'edit', reasonCode: 'audit_too_large', cwd: undefined, mcpTool: undefined }]);
   assert.equal(current.observeClient({ id: 17, result: { decision: 'accept' } }), true);
 });
 
@@ -676,7 +742,8 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
     const attach = (pid, token) => {
       const socket = createConnection(chatPipe(pid));
       const peer = new ChatPeer(socket);
-      const current = tracker({ onMcpSkipped: diagnostic => controller.reportMcpSkip(diagnostic) });
+      const current = tracker({ onSkipped: diagnostic => controller.reportSkip(diagnostic),
+        onReviewChanged: automatic => controller.reportReview(automatic) });
       const writes = [];
       let generation;
       const controller = new RelayApprovals(current, message => peer.send(message), (message, done) => {
@@ -713,7 +780,7 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
     const explicit = mcpRequest(28, { _meta: { ...mcpRequest().params._meta, codex_requires_user_input: true } });
     assert.equal(a.current.observeServer(explicit), undefined);
     assert.equal(b.current.observeServer(explicit), undefined);
-    const skippedFrame = { type: 'mcpSkipped', reasonCode: 'requires_user_confirmation', cwd,
+    const skippedFrame = { type: 'skipped', kind: 'mcp', reasonCode: 'requires_user_confirmation', cwd,
       mcpTool: 'binding/ignore_tool' };
     b.peer.send({ ...skippedFrame, generation: b.generation });
     a.peer.send({ ...skippedFrame, generation: a.generation - 1 });
@@ -724,7 +791,7 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
     a.controller.consider(a.current.observeServer(mcpRequest(32, { turnId: 'sibling-turn' })));
 
     const longTool = 'binding/' + 'x'.repeat(Math.floor(MAX_FRAME_BYTES / 2));
-    a.controller.reportMcpSkip({ reasonCode: 'unsupported_mcp_request', cwd: 'C:\\' + 'x'.repeat(MAX_FRAME_BYTES / 2),
+    a.controller.reportSkip({ kind: 'mcp', reasonCode: 'unsupported_mcp_request', cwd: 'C:\\' + 'x'.repeat(MAX_FRAME_BYTES / 2),
       mcpTool: longTool });
 
     const otherTool = mcpRequest(29, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'other_tool' } });
@@ -740,7 +807,18 @@ test('Chat authenticates windows separately and reports MCP skips in the armed w
       { pid: firstPid, reasonCode: 'workspace_unverified' },
       { pid: firstPid, reasonCode: 'unsupported_mcp_request' },
       { pid: firstPid, reasonCode: 'tool_not_allowlisted', mcpTool: 'binding/other_tool' },
-    ]);
+    ].map(entry => ({ kind: 'mcp', ...entry })));
+    startTurn(a.current, { clientId: 10, id: 'auto', approvalsReviewer: 'autoReview' });
+    await waitUntil(() => first.hasAutoReview);
+    assert.equal(second.hasAutoReview, false);
+    a.current.observeServer(request(commandMethod, 33, { turnId: 'auto' }));
+    await waitUntil(() => first.lastSkip === 'reviewer_not_user');
+    assert.deepEqual(skipped.at(-1), { pid: firstPid, kind: 'command', reasonCode: 'reviewer_not_user' });
+    a.current.observeServer({ method: 'turn/completed', params: { threadId, turnId: 'auto' } });
+    await waitUntil(() => !first.hasAutoReview);
+    a.controller.consider(a.current.observeServer(request(commandMethod, 34, { turnId: 'sibling-turn' })));
+    await waitUntil(() => first.lastSkip === 'workspace_unverified');
+    assert.deepEqual(skipped.at(-1), { pid: firstPid, kind: 'command', reasonCode: 'workspace_unverified' });
     assert.equal(a.current.observeClient({ id: 28, result: { action: 'decline', content: null } }), true);
     assert.equal(a.current.observeClient({ id: 32, result: { action: 'decline', content: null } }), true);
     assert.equal(a.current.observeClient({ id: 29, result: { action: 'decline', content: null } }), true);

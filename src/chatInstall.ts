@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import * as path from 'node:path';
 import { asObject, JsonObject } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
-const BRIDGE_REVISION = 7;
+const BRIDGE_REVISION = 8;
 export const LAUNCHER = 'chat-launcher.exe';
 export const CLI_SETTING = 'chatgpt.cliExecutable';
 const BRIDGE_FILES = [LAUNCHER, LAUNCHER + '.config', 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js', 'chatMcp.js'];
@@ -58,9 +58,26 @@ export function ownedBridge(root: string, value: unknown): ChatInstall | undefin
   return installation && equalPath(value, installation.launcher) ? installation : undefined;
 }
 
+// A deleted globalStorage folder can leave the application setting behind.
+// Only a generated path in this profile can be repaired without a manifest.
+export function missingBridge(root: string, value: unknown): boolean {
+  if (typeof value !== 'string' || !path.isAbsolute(value) || /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(value)) return false;
+  const directory = path.dirname(value);
+  if (path.basename(value).toLowerCase() !== LAUNCHER || !equalPath(path.dirname(directory), root)
+    || !/^v1-[A-Za-z0-9]{6}$/.test(path.basename(directory))) return false;
+  try {
+    for (const entry of [root, directory, value]) {
+      if (lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    }
+    if (lstatSync(path.join(directory, BRIDGE_MANIFEST), { throwIfNoEntry: false })) return false;
+    return !existsSync(value) || ['chatRelay.js', 'chatInstall.js', LAUNCHER + '.config']
+      .every(file => existsSync(path.join(directory, file)));
+  } catch { return false; }
+}
+
 interface BundledCodex {
   executable: string;
-  version: string;
+  version?: string;
   extensionsRoot: string;
 }
 
@@ -69,9 +86,10 @@ export function bundledCodex(extensionDirectory: string): BundledCodex | undefin
     const root = realpathSync.native(extensionDirectory);
     const manifest = readObject(path.join(root, 'package.json'));
     const exe = path.join(root, 'bin', 'windows-x86_64', 'codex.exe');
-    if (manifest?.publisher !== 'openai' || manifest.name !== 'chatgpt' || typeof manifest.version !== 'string'
-      || !equalPath(exe, realpathSync.native(exe))) return undefined;
-    return { executable: exe, version: manifest.version, extensionsRoot: path.dirname(root) };
+    if (manifest?.publisher !== 'openai' || manifest.name !== 'chatgpt'
+      || !equalPath(exe, realpathSync.native(exe)) || !lstatSync(exe).isFile()) return undefined;
+    return { executable: exe, version: typeof manifest.version === 'string' ? manifest.version : undefined,
+      extensionsRoot: path.dirname(root) };
   } catch {
     return undefined;
   }
@@ -96,13 +114,34 @@ export function relayBackend(installation: ChatInstall, inheritedPath: string | 
       return { executable: bundled.executable, fromBundle: true };
     }
   }
-  if (existsSync(installation.codexPath)) return { executable: installation.codexPath, fromBundle: false };
+  // The active extension can move on upgrade. Use a unique registered bundle
+  // when the IDE no longer appends its binary directory to PATH. The host
+  // independently checks this executable against the active VS Code extension.
+  try {
+    const entries = JSON.parse(readFileSync(path.join(installation.extensionsRoot, 'extensions.json'), 'utf8'));
+    if (Array.isArray(entries)) {
+      const registered = entries.filter(entry => entry?.identifier?.id === 'openai.chatgpt');
+      if (registered.length === 1) {
+        const name = registered[0].relativeLocation;
+        if (typeof name === 'string' && path.basename(name) === name && name !== '.' && name !== '..') {
+          const bundle = bundledCodex(path.join(installation.extensionsRoot, name));
+          if (bundle && equalPath(bundle.extensionsRoot, installation.extensionsRoot)) {
+            return { executable: bundle.executable, fromBundle: true };
+          }
+        }
+      }
+    }
+  } catch { /* A profile without a usable registry can still run in pass-through mode. */ }
+  const saved = bundledCodex(path.resolve(installation.codexPath, '../../..'));
+  if (saved && equalPath(saved.extensionsRoot, installation.extensionsRoot) && equalPath(saved.executable, installation.codexPath)) {
+    return { executable: saved.executable, fromBundle: false };
+  }
   return undefined;
 }
 
-export function chatSettingsConflict(cli: unknown, owned: ChatInstall | undefined,
+export function chatSettingsConflict(cli: unknown, managed: boolean,
   syncExclusions: readonly string[] | undefined): string | undefined {
-  if (!owned && cli !== undefined && cli !== null) {
+  if (!managed && cli !== undefined && cli !== null) {
     return '已有自訂 Codex CLI 路徑，請先在 VS Code 使用者設定中檢查 chatgpt.cliExecutable。';
   }
   if (syncExclusions?.includes('-' + CLI_SETTING)) {
@@ -138,7 +177,7 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
     const currentCli = settings.readCli();
     const owned = ownedBridge(root, currentCli);
     const previousSync = settings.readSyncExclusions();
-    const conflict = chatSettingsConflict(currentCli, owned, previousSync);
+    const conflict = chatSettingsConflict(currentCli, !!owned || missingBridge(root, currentCli), previousSync);
     if (conflict) throw new Error(conflict);
     const bundled = bundledCodex(officialDirectory);
     if (!bundled || !existsSync(codePath)) {
@@ -182,9 +221,12 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
 
 export async function restoreChat(settings: ChatSettings, root: string): Promise<boolean> {
   return withSettingsLock(root, async () => {
-    const owned = ownedBridge(root, settings.readCli());
-    if (!owned) return false;
-    await settings.writeCli(owned.previousCli);
+    const cli = settings.readCli();
+    const owned = ownedBridge(root, cli);
+    if (!owned && !missingBridge(root, cli)) return false;
+    await settings.writeCli(owned?.previousCli);
+    // Without the manifest the Sync exclusion could belong to the user.
+    if (!owned) return true;
     try {
       await removeOwnedExclusion(settings, owned);
     } catch (error) {

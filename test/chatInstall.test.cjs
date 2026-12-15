@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { CLI_SETTING, LAUNCHER, configureChat, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
+const { CLI_SETTING, LAUNCHER, bundledCodex, configureChat, missingBridge, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
 
 function fixture(t, initial = {}, version = '91.0.2') {
   const scratch = fs.realpathSync.native(os.tmpdir());
@@ -49,6 +49,75 @@ test('Chat configures an official bundle with an unfamiliar version', windows, a
   const installation = await f.configure();
   assert.equal(f.state.cli, installation.launcher);
   assert.equal(installation.codexPath, f.official.executable);
+});
+
+test('Chat validates the bundle independently of missing or nonstandard version metadata', windows, async t => {
+  const f = fixture(t);
+  const manifest = path.join(f.official.directory, 'package.json');
+  for (const version of [undefined, null, 17, 'future-channel']) {
+    fs.writeFileSync(manifest, JSON.stringify({ publisher: 'openai', name: 'chatgpt', version }));
+    assert.equal((await f.configure()).codexPath, f.official.executable);
+    assert.equal(bundledCodex(f.official.directory).version, typeof version === 'string' ? version : undefined);
+  }
+  assert.equal(f.writes.length, 2);
+  fs.writeFileSync(manifest, JSON.stringify({ publisher: 'other', name: 'chatgpt' }));
+  assert.equal(bundledCodex(f.official.directory), undefined);
+  await assert.rejects(f.configure, /官方擴充套件/);
+});
+
+test('Chat repairs an orphaned settings path after storage disappears and preserves Sync settings', windows, async t => {
+  const f = fixture(t, { sync: ['editor.fontSize', CLI_SETTING] });
+  const first = await f.configure();
+  const oldDirectory = path.dirname(first.launcher);
+  assert.equal(path.dirname(oldDirectory), f.storage);
+  for (const file of fs.readdirSync(oldDirectory)) fs.unlinkSync(path.join(oldDirectory, file));
+  fs.rmdirSync(oldDirectory);
+  fs.rmdirSync(f.storage);
+  assert.equal(ownedBridge(f.storage, f.state.cli), undefined);
+  assert.equal(missingBridge(f.storage, f.state.cli), true);
+  const repaired = await f.configure();
+  assert.notEqual(repaired.launcher, first.launcher);
+  assert.ok(ownedBridge(f.storage, f.state.cli));
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+  assert.deepEqual(f.state.sync, ['editor.fontSize', CLI_SETTING]);
+});
+
+test('Chat can restore a lost manifest without claiming an unrelated CLI', windows, async t => {
+  const f = fixture(t);
+  const installed = await f.configure();
+  const directory = path.dirname(installed.launcher);
+  const manifest = path.join(directory, 'bridge.json');
+  fs.writeFileSync(manifest, '{corrupt');
+  await assert.rejects(f.configure, /chatgpt\.cliExecutable/);
+  fs.unlinkSync(manifest);
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+  assert.deepEqual(f.state.sync, [CLI_SETTING]);
+  fs.unlinkSync(path.join(directory, 'chatRelay.js'));
+  for (const custom of [installed.launcher, path.join(f.storage, 'other', LAUNCHER),
+    path.join(f.storage, 'v1-abc123', 'other.exe'), path.join(f.storage, '..', 'v1-abc123', LAUNCHER),
+    f.storage + '\\user\\..\\v1-abc123\\' + LAUNCHER]) {
+    f.state.cli = custom;
+    assert.equal(await f.restore(), false);
+    await assert.rejects(f.configure, /chatgpt\.cliExecutable/);
+    assert.equal(f.state.cli, custom);
+  }
+});
+
+test('Chat finds a uniquely registered replacement when the bundle drops off PATH', windows, async t => {
+  const f = fixture(t);
+  const install = await f.configure();
+  fs.unlinkSync(f.official.executable);
+  const updated = f.addBundle('future');
+  const registration = { identifier: { id: 'openai.chatgpt' }, relativeLocation: path.basename(updated.directory) };
+  const registry = path.join(install.extensionsRoot, 'extensions.json');
+  fs.writeFileSync(registry, JSON.stringify([registration]));
+  assert.deepEqual(relayBackend(install, undefined), { executable: updated.executable, fromBundle: true });
+  for (const rows of [[registration, registration], [{ ...registration, relativeLocation: '..' }], []]) {
+    fs.writeFileSync(registry, JSON.stringify(rows));
+    assert.equal(relayBackend(install, undefined), undefined);
+  }
 });
 
 test('Chat setup excludes the path from Sync before installing and restores the exact original value', windows, async t => {
@@ -139,6 +208,7 @@ test('Chat repairs a missing launcher configuration and can restore its settings
 test('Chat replaces an older relay even when the official Codex version is unchanged', windows, async t => {
   for (const [name, bridgeRevision] of [
     ['Unversioned relay', undefined], ['Revision 3 relay', 3], ['Revision 4 relay', 4], ['Revision 5 relay', 5], ['Revision 6 relay', 6],
+    ['Revision 7 relay', 7],
   ]) {
     await t.test(name, async testContext => {
       const f = fixture(testContext, { cli: null, sync: ['editor.fontSize'] });
@@ -149,7 +219,7 @@ test('Chat replaces an older relay even when the official Codex version is uncha
 
       const repaired = await f.configure();
       assert.notEqual(repaired.launcher, installed.launcher);
-      assert.equal(repaired.bridgeRevision, 7);
+      assert.equal(repaired.bridgeRevision, 8);
       assert.equal(repaired.ideVersion, installed.ideVersion);
       assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
       assert.equal(fs.readFileSync(repaired.launcher + '.config', 'utf8'), 'test resource');
