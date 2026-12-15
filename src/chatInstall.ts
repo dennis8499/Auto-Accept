@@ -5,10 +5,10 @@ import * as path from 'node:path';
 import { asObject, JsonObject } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
-const BRIDGE_REVISION = 8;
+const BRIDGE_REVISION = 9;
 export const LAUNCHER = 'chat-launcher.exe';
 export const CLI_SETTING = 'chatgpt.cliExecutable';
-const BRIDGE_FILES = [LAUNCHER, LAUNCHER + '.config', 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js', 'chatMcp.js'];
+const BRIDGE_FILES = [LAUNCHER, LAUNCHER + '.config', 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js'];
 
 export interface ChatInstall {
   launcher: string;

@@ -16,7 +16,6 @@ export interface AuditDetails {
   reason?: string;
   reasonCode?: ChatSkipReason;
   kind?: ApprovalKind | 'unknown';
-  mcpTool?: string;
   content?: string;
   exitCode?: number;
   launcher?: string;

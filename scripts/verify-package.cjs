@@ -42,7 +42,7 @@ assert.deepEqual(manifest.contributes.commands, localManifest.contributes.comman
 assert.deepEqual(manifest.contributes.configuration, localManifest.contributes.configuration);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
   'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
-  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat', 'codexAutoAccept.manageMcpTools',
+  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
 ]);
 const expected = new Set([
   '[Content_Types].xml', 'extension.vsixmanifest', 'extension/package.json', 'extension/readme.md', 'extension/LICENSE.txt',

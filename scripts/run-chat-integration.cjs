@@ -121,40 +121,6 @@ async function enableChatFromStatusMenu(inspector, target, until) {
   })()`), 'Status menu did not show both CLI and Chat controls');
 }
 
-async function verifyMcpManagement(inspector, target, tool, until) {
-  const rows = '[...document.querySelectorAll(\'.quick-input-widget .monaco-list-row\')]';
-  const waitForRows = async (check, description) => {
-    try {
-      await until(() => inspect(inspector, target.workbench, check), description, 15000);
-    } catch (error) {
-      const items = await inspect(inspector, target.workbench, `(${rows}).map(row => row.innerText)`);
-      throw Error(error.message + ' · picker rows ' + JSON.stringify(items), { cause: error });
-    }
-  };
-  const choose = async label => {
-    const point = await until(() => inspect(inspector, target.workbench, `(() => {
-      const row = (${rows}).find(item => item.getClientRects().length && item.innerText.includes(${JSON.stringify(label)}));
-      if (!row) return false;
-      const rect = row.getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    })()`), 'MCP management option did not appear: ' + label);
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await inspector.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, target.workbench);
-    }
-  };
-  await openStatusMenu(inspector, target);
-  await choose('管理 MCP 自動核准');
-  const connected = `(${rows}).some(row => row.innerText.includes('binding') && row.innerText.includes('已連線'))`;
-  await waitForRows(connected, 'MCP management did not show the automatically discovered server');
-  await choose('選擇並儲存工具');
-  await waitForRows(
-    `(${rows}).some(row => row.innerText.includes(${JSON.stringify(tool)}) && row.innerText.includes('可選'))`,
-    'MCP management did not list the native tool as selectable');
-  for (const type of ['keyDown', 'keyUp']) {
-    await inspector.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, target.workbench);
-  }
-}
-
 async function findView(inspector, name, until, exclude = new Set()) {
   const getTargets = async () => (await inspector.send('Target.getTargets')).targetInfos;
   const page = await until(async () => (await getTargets())
@@ -276,7 +242,7 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     'chatgpt.cliExecutable': staleLauncher,
     'git.openRepositoryInParentFolders': 'never',
     'settingsSync.ignoredSettings': ['editor.fontSize'],
-    'codexAutoAccept.chat.allowedMcpTools': [],
+    'codexAutoAccept.chat.allowedMcpTools': ['binding/binlog_evaluations'],
     'extensions.autoUpdate': 'off',
     'extensions.autoCheckUpdates': false,
     'update.mode': 'none',
@@ -333,10 +299,10 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     function windows() {
       return fs.readdirSync(base).filter(name => /^window-\d+\.json$/.test(name)).map(name => json(path.join(base, name))).filter(Boolean);
     }
-    async function perform(window, action, value) {
+    async function perform(window, action) {
       const prefix = path.join(base, 'window-' + window.pid);
       const id = ++callId;
-      fs.writeFileSync(prefix + '.tmp', JSON.stringify({ id, action, value }));
+      fs.writeFileSync(prefix + '.tmp', JSON.stringify({ id, action }));
       fs.renameSync(prefix + '.tmp', prefix + '.request');
       const result = await until(() => {
         const reply = json(prefix + '.response');
@@ -399,30 +365,23 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     pass('chat-off-to-on-answers-native-pending-approval');
 
     await sendPrompt(inspector, view, 'mcp', until);
-    const skipped = await until(() => auditRecords(logs, 'approval.skipped').find(record => record.kind === 'mcp'),
-      'The enabled Chat window did not explain why the unlisted MCP tool was skipped');
-    assert.equal(skipped.reasonCode, 'tool_not_allowlisted');
-    assert.equal(skipped.mcpTool, 'binding/binlog_evaluations');
-    assert.match(skipped.reason, /codexAutoAccept\.chat\.allowedMcpTools/);
-    assert.deepEqual(Object.keys(skipped).sort(), ['event', 'kind', 'mcpTool', 'reason', 'reasonCode', 'runId', 'source', 'timestamp']);
     await until(() => sidebar(inspector, view.view, `
       return doc.body.textContent.includes('binlog_evaluations') && [...doc.querySelectorAll('button')].some(button =>
         ['Allow', 'Allow once'].includes(button.innerText.trim()) && !button.disabled && button.getClientRects().length > 0);
     `), 'The native MCP approval card was not available for manual approval');
+    await delay(350, undefined, { signal });
     assert.deepEqual(provider.mcpCalls, []);
-    pass('chat-reports-unlisted-mcp-tool-with-pending-native-approval');
-
-    await verifyMcpManagement(inspector, view, skipped.mcpTool, until);
-    assert.deepEqual(provider.mcpCalls, []);
-    assert.ok(await state(view, 'ON'));
-    pass('chat-mcp-management-discovers-connected-tools');
-
-    await perform(first, 'setAllowedMcpTools', [skipped.mcpTool]);
-    await until(() => state(view, 'OFF'), 'Changing the MCP allowlist did not switch Chat OFF');
-    await perform(first, 'toggle');
-    await until(() => state(view, 'ON'), 'Window could not switch Chat ON after changing the MCP allowlist');
-    await until(() => worked('mcp'), 'The enabled Chat window did not allow the listed MCP tool');
-    pass('chat-approves-listed-mcp-tool-once');
+    assert.deepEqual(json(userSettings)['codexAutoAccept.chat.allowedMcpTools'], ['binding/binlog_evaluations']);
+    assert.equal(await sidebar(inspector, view.view, `
+      const button = [...doc.querySelectorAll('button')].find(item =>
+        ['Allow', 'Allow once'].includes(item.innerText.trim()) && !item.disabled && item.getClientRects().length > 0);
+      if (!button) return false;
+      button.click();
+      return true;
+    `), true);
+    await until(() => worked('mcp'), 'Manual MCP approval did not complete');
+    assert.deepEqual(provider.mcpCalls, ['binlog_evaluations']);
+    pass('chat-preserves-legacy-setting-and-leaves-mcp-manual');
 
     view = await reloadFirst();
     await pending(view, 'relaunched');
@@ -466,17 +425,15 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     await acceptManually(view, 'restored');
     const entries = await until(() => {
       const records = auditRecords(logs);
-      return records.length >= 3 ? records : undefined;
+      return records.length >= 2 ? records : undefined;
     }, 'The native Chat audit record was not persisted');
-    assert.equal(entries.length, 3);
+    assert.equal(entries.length, 2);
     for (const label of ['one', 'relaunched']) {
       assert.equal(entries.filter(record => record.kind === 'command'
         && record.content.includes('chat-executed-' + label)).length, 1);
     }
-    const mcp = entries.filter(record => record.kind === 'mcp');
-    assert.equal(mcp.length, 1);
-    assert.deepEqual(JSON.parse(mcp[0].content), { server: 'binding', tool: 'binlog_evaluations' });
-    assert.equal(auditRecords(logs, 'approval.skipped').filter(record => record.kind === 'mcp').length, 1);
+    assert.equal(entries.some(record => record.kind === 'mcp'), false);
+    assert.deepEqual(json(userSettings)['codexAutoAccept.chat.allowedMcpTools'], ['binding/binlog_evaluations']);
     assert.deepEqual(provider.mcpCalls, ['binlog_evaluations']);
     pass('chat-restore-and-one-native-audit-entry-per-auto-approval');
   } finally {

@@ -1,5 +1,14 @@
 # 驗證紀錄
 
+## 2026-12-15 v0.2.11 Chat 與 CLI 核准對齊
+
+- `npm test` 通過 228 項，無略過。包含五類核准、單次同意預設值、本人確認、自動審查、工作區隔離及 MCP 手動處理。
+- 官方 Codex Chat `26.1209.41427` 使用本機模擬 Responses 服務，在隔離 VS Code 設定檔通過 7 項整合檢查，包括保留舊 MCP 設定但手動核准工具、雙視窗隔離與轉接器還原。
+- PowerShell 與 CMD 模擬提示，以及使用本機模擬 Responses 服務的實際 Codex CLI `0.177.4`，共通過 49 項整合檢查。
+- `npm run package`、`npm run verify:package` 與 `npm run test:vsix` 通過。`codex-auto-accept-0.2.11.vsix` 為 59,028 bytes，SHA-256 為 `a77f82c1115e1772844b266dfd3d4328f2fa6265ee24896b5658171d9eee6edd`。
+
+上述 Chat 與 CLI 整合測試使用隔離工作區與本機測試服務；本人確認與自動審查的請求格式由單元測試驗證，沒有在正式服務執行這兩項情境。
+
 ## 2026-12-14 v0.2.10 跨版本相容與安裝修復
 
 在 Windows x64、VS Code `1.150.0` 的隔離設定檔驗證。Chat 與 CLI 都使用本機模擬 Responses 服務及獨立的 `CODEX_HOME`，沒有使用日常帳號或修改日常 VS Code 設定。

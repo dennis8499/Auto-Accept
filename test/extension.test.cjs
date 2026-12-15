@@ -167,7 +167,6 @@ function host(t, options = {}) {
           const toggle = api.commands.registerCommand('codexAutoAccept.toggleChat', () => { active = !active; change(); });
           return {
             getStatus: () => ({ label: active ? 'ON' : 'OFF', detail: 'Chat 已連線。', active, canRestore: true, action: 'toggle' }),
-            manageMcpTools: () => api.commands.executeCommand('codexAutoAccept.manageMcpTools'),
             dispose: () => toggle.dispose(),
           };
         },
@@ -297,7 +296,7 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   const openChat = h.openMenu();
   const chatMenu = h.quickPicks.at(-1);
   assert.deepEqual(Array.from(chatMenu.items, item => item.label), [
-    'Codex CLI', 'Codex Chat', '管理 MCP 自動核准', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
+    'Codex CLI', 'Codex Chat', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
   ]);
   chatMenu.choose(chatMenu.items[1]);
   await openChat;
@@ -312,16 +311,6 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   assert.deepEqual(h.invokedCommands, [['codexAutoAccept.toggleChat']]);
   assert.equal(h.records('autoAccept.enabled').length, 1);
   session.finish();
-});
-
-test('The status menu opens MCP management without toggling Chat', async t => {
-  const h = host(t, { connectedChat: true });
-  const opened = h.openMenu();
-  const menu = h.quickPicks[0];
-  menu.choose(menu.items.find(item => item.label === '管理 MCP 自動核准'));
-  await opened;
-  assert.deepEqual(h.invokedCommands, [['codexAutoAccept.manageMcpTools']]);
-  assert.match(h.status.text, /Chat OFF$/);
 });
 
 test('Canceling the status menu or switching terminals before selection leaves both modes OFF', async t => {

@@ -1,15 +1,10 @@
-import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import type * as VSCode from 'vscode';
 import { AuditLog } from './auditLog';
 import { ChatHost, workspaceContains } from './chatHost';
 import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, chatSettingsConflict, CLI_SETTING,
   configureChat, missingBridge, ownedBridge, restoreChat } from './chatInstall';
-import { isMcpToolKey, localPath, CHAT_SKIP_REASONS } from './chatProtocol';
-import { ConfiguredMcpServer, configuredBinlogPreset, isBinlogPresetTool, scanConfiguredMcp } from './chatMcp';
-import { openMcpMenu } from './chatMcpMenu';
-
-const MCP_TOOLS_SETTING = 'chat.allowedMcpTools';
+import { localPath, CHAT_SKIP_REASONS } from './chatProtocol';
 
 export interface ChatStatus {
   label: string;
@@ -28,25 +23,6 @@ interface ChatSetup extends Omit<ChatStatus, 'active'> {
 
 export interface ChatControls extends VSCode.Disposable {
   getStatus(): ChatStatus;
-  manageMcpTools(): Promise<void>;
-}
-
-interface ConfiguredMcpScan {
-  executable: string;
-  cwd: string;
-  controller: AbortController;
-  pending: boolean;
-  done: Promise<void>;
-  servers?: ConfiguredMcpServer[];
-}
-
-function canonicalDirectory(value: unknown): string | undefined {
-  const directory = localPath(value);
-  if (directory) {
-    try { return realpathSync.native(directory); }
-    catch { return undefined; }
-  }
-  return undefined;
 }
 
 export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionContext, audit: AuditLog,
@@ -66,8 +42,6 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   let hostLauncher: string | undefined;
   let connectionError: string | undefined;
   let setup: ChatSetup;
-  let configuredScan: ConfiguredMcpScan | undefined;
-  let disposed = false;
 
   function workspaceIssue(): string | undefined {
     if (vscode.workspace.getConfiguration('chatgpt').get('runCodexInWindowsSubsystemForLinux')) {
@@ -86,49 +60,6 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     const roots = vscode.workspace.workspaceFolders?.filter(folder => folder.uri.scheme === 'file')
       .map(folder => folder.uri.fsPath) ?? [];
     return workspaceContains(roots, cwd);
-  }
-
-  function savedMcpTools(): string[] | undefined {
-    const configured = vscode.workspace.getConfiguration('codexAutoAccept').inspect<unknown>(MCP_TOOLS_SETTING)?.globalValue;
-    if (configured === undefined) return undefined;
-    return Array.isArray(configured) ? [...new Set(configured.filter(isMcpToolKey))] : [];
-  }
-
-  function allowsMcpTool(tool: string, cwd: string, verified?: boolean): boolean | 'verify' {
-    const saved = savedMcpTools();
-    if (saved !== undefined) return saved.includes(tool);
-    const scope = configuredScan;
-    const directory = canonicalDirectory(cwd);
-    if (!scope?.servers || directory?.toLowerCase() !== scope.cwd.toLowerCase()
-      || !isBinlogPresetTool(tool) || !configuredBinlogPreset(scope.servers)) return false;
-    return verified ?? 'verify';
-  }
-
-  function clearConfiguredScan(): void {
-    configuredScan?.controller.abort();
-    configuredScan = undefined;
-  }
-
-  async function scanMcp(force = false): Promise<void> {
-    const official = vscode.extensions.getExtension('openai.chatgpt');
-    const bundle = official && bundledCodex(official.extensionPath);
-    const folder = vscode.workspace.workspaceFolders?.find(item => item.uri.scheme === 'file');
-    const cwd = !workspaceIssue() && canonicalDirectory(folder?.uri.fsPath);
-    if (disposed || !bundle || !cwd) {
-      clearConfiguredScan();
-      return;
-    }
-    if (!force && configuredScan?.executable === bundle.executable && configuredScan.cwd === cwd) return configuredScan.done;
-    configuredScan?.controller.abort();
-    const controller = new AbortController();
-    const scan: ConfiguredMcpScan = { executable: bundle.executable, cwd, controller, pending: true, done: Promise.resolve() };
-    configuredScan = scan;
-    scan.done = scanConfiguredMcp(bundle.executable, cwd, controller.signal).then(servers => {
-      if (configuredScan !== scan || disposed) return;
-      scan.servers = servers;
-      scan.pending = false;
-    });
-    return scan.done;
   }
 
   function inspectSetup(): ChatSetup {
@@ -173,7 +104,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
       const detected = version ? '官方 Codex ' + version + '。' : '已連線至官方 Codex。';
       const review = active && host.hasAutoReview;
       const skipped = active && host.lastSkip ? ' 上次略過原因為' + CHAT_SKIP_REASONS[host.lastSkip] : '';
-      const monitoring = review ? '此視窗有回合由 Codex 自動審查。外掛只接手交給使用者的合格核准。'
+      const monitoring = review ? '此視窗有回合由 Codex 自動審查。外掛會處理送到此視窗的合格核准。'
         : '正在監看此視窗的單次核准。';
       return host.changing
         ? { label: '切換中', detail: detected + '正在更新此視窗的 Chat 開關。', active, canRestore }
@@ -210,43 +141,12 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
             connectionError = '本機轉接器連線失敗。請重新載入 VS Code 或還原 Codex Chat 設定。';
             audit.write('watch.error', undefined, { source: 'chat', reason: connectionError }, 'warn');
             onChange();
-          }, allowsMcpTool, diagnostic => audit.write('approval.skipped', undefined, {
+          }, diagnostic => audit.write('approval.skipped', undefined, {
             source: 'chat', ...diagnostic, reason: CHAT_SKIP_REASONS[diagnostic.reasonCode],
-          }), clearConfiguredScan, () => { void scanMcp(true); });
+          }));
       }
     } else if (executable) host?.setCodexExecutable(executable);
-    void scanMcp();
     onChange();
-  }
-
-  async function manageMcpTools(): Promise<void> {
-    refresh();
-    try {
-      await openMcpMenu(vscode, () => ({
-        scope: configuredScan,
-        connection: host,
-        revision: host?.mcpInventoryRevision,
-        configured: configuredScan?.servers ?? [],
-        inventories: host?.mcpInventories ?? [],
-        scanning: !!configuredScan?.pending || !!host?.scanningMcp,
-        saved: savedMcpTools(),
-        detail: configuredScan && !configuredScan.pending && !configuredScan.servers
-          ? 'MCP 設定盤點失敗或逾時。可重新掃描。' + (!host?.connected ? setup.detail : '')
-          : !host?.connected ? setup.detail : host.mcpInventories.length ? '選擇要自動核准的 MCP 工具'
-            : '工具盤點失敗或逾時。可重新掃描。',
-      }), async () => {
-        await Promise.all([scanMcp(true), host?.refreshMcpInventory()]);
-      }, async keys => {
-        if (disposed) return;
-        host?.disarm();
-        await vscode.workspace.getConfiguration('codexAutoAccept')
-          .update(MCP_TOOLS_SETTING, keys, vscode.ConfigurationTarget.Global);
-      }, async () => {
-        await Promise.all([configuredScan?.done, host?.waitForMcpInventory()]);
-      });
-    } catch {
-      void vscode.window.showWarningMessage('MCP 自動核准清單儲存失敗。請檢查 VS Code 使用者設定。');
-    }
   }
 
   function offerReload(text: string): void {
@@ -256,7 +156,6 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   }
 
   const registrations = [
-    vscode.commands.registerCommand('codexAutoAccept.manageMcpTools', manageMcpTools),
     vscode.commands.registerCommand('codexAutoAccept.configureChat', async () => {
       refresh();
       if (!setup.officialDirectory) {
@@ -296,10 +195,9 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
         else void vscode.window.showInformationMessage(status.detail);
       }
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => { host?.disarm(); refresh(); void host?.refreshMcpInventory(); }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => { host?.disarm(); refresh(); }),
     vscode.workspace.onDidGrantWorkspaceTrust(refresh),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('codexAutoAccept.' + MCP_TOOLS_SETTING)) host?.disarm();
       if (event.affectsConfiguration(CLI_SETTING) || event.affectsConfiguration('settingsSync.ignoredSettings')
         || event.affectsConfiguration('chatgpt.runCodexInWindowsSubsystemForLinux')) refresh();
     }),
@@ -308,10 +206,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   refresh();
   return {
     getStatus,
-    manageMcpTools,
     dispose() {
-      disposed = true;
-      clearConfiguredScan();
       host?.dispose();
       for (const item of registrations) item.dispose();
     },

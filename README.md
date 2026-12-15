@@ -8,10 +8,10 @@
 
 VS Code 1.109 起的整合式終端需要 Windows 10 1809 或更新版本；更早版本的 VS Code 在舊系統上的可用性需另行確認。詳見 [VS Code 終端說明](https://code.visualstudio.com/docs/terminal/advanced)。
 
-使用本機建置的 `codex-auto-accept-0.2.10.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.11.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.10.vsix --force
+code --install-extension .\codex-auto-accept-0.2.11.vsix --force
 ```
 
 ## 使用
@@ -41,7 +41,7 @@ code --install-extension .\codex-auto-accept-0.2.10.vsix --force
 
 Chat 啟動器的執行環境目標為 Windows 10 1803 以上或 Windows 11，並使用系統的 .NET Framework 4.7.2 或更新版本。這些 Windows 版本通常已內建相容的 .NET Framework；安裝 VSIX 的使用者不需要另外安裝 Node.js、npm 或 .NET SDK。完整 Chat 功能也取決於 VS Code 與官方 Codex 擴充套件的系統需求；目前尚未在 Windows 10 1803 實機驗證。
 
-**不限制 Codex Chat 或 CLI 的版本號。** CLI 依互動式指令和畫面上的核准選項判斷。Chat 核對官方擴充套件 `openai.chatgpt` 內附的執行檔、App Server 握手與每筆核准內容，版本資訊僅供診斷。更新後會重新尋找官方執行檔，必要時使用 VS Code 登錄的唯一官方套件。核准增加顯示標題、說明或時間等欄位仍可辨識。若單次同意選項消失或官方更改授權語意，請先手動處理。
+**不限制 Codex Chat 或 CLI 的版本號。** CLI 依互動式指令和畫面上的核准選項判斷。Chat 核對官方擴充套件 `openai.chatgpt` 內附的執行檔、App Server 握手與請求的類型和同意範圍，版本資訊僅供診斷。更新後會重新尋找官方執行檔，必要時使用 VS Code 登錄的唯一官方套件。Chat 會忽略不影響辨識類型的額外欄位；若官方更改授權語意，請先手動處理。
 
 1. 開啟受信任的本機資料夾。從狀態列選單選取 **Codex Chat · 未設定**（或 **需修復**），再重新載入 VS Code。也可執行 `codexAutoAccept.configureChat`。
 2. 開啟官方 Codex 側邊欄後，從狀態列選單或 `codexAutoAccept.toggleChat` 切換此視窗的 Chat 開關。視窗重新載入、轉接器斷線或工作區變動時回到 OFF。
@@ -53,15 +53,15 @@ Chat 啟動器的執行環境目標為 Windows 10 1803 以上或 Windows 11，�
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 
-Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可明確辨識的本回合權限請求。一般提問、MCP 資料填寫表單、自動審查和指定本人確認的要求由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
+Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可辨識的本回合權限請求。回合工作目錄必須位於此視窗的受信任本機工作區內。指令請求若明確提供選項，必須包含單次同意；未提供選項時採用 CLI 的單次同意預設值。符合條件的本人確認請求也會自動同意。一般提問、MCP 工具核准及資料填寫表單由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
 
-**ON（官方審查中）** 表示此視窗有回合使用 Codex 的自動審查。外掛只接手該視窗中交給使用者的合格核准，不變更 `config.toml` 或官方審查結果。若官方審查未向外掛發出核准請求，就不會產生該筆請求的送出或略過紀錄。
+**ON（官方審查中）** 表示此視窗有回合使用 Codex 的自動審查。外掛會處理官方 App Server 實際送到此視窗的合格核准，不變更 `config.toml` 或覆寫官方已作出的審查結果。若官方審查未向外掛發出核准請求，就不會產生該筆請求的送出或略過紀錄。
 
-從 **管理 MCP 自動核准** 查看設定的伺服器（含 Plugin）及 Chat 回報的工具。連線後可重新掃描並勾選合格的唯讀工具。工具盤點不可用時，其他可辨識的 Chat 核准仍可運作。
-
-尚未儲存使用者清單的受信任工作區，預設涵蓋七項 `binlog` 唯讀查詢，包括概覽、錯誤、警告、評估、專案、屬性和診斷。每次核准時都會核對官方 Plugin 來源和目前回合的本機連線。可用 `codexAutoAccept.chat.allowedMcpTools` 指定自己的清單，格式為 `伺服器/工具`，例如 `["binlog/binlog_evaluations"]`。已儲存的清單優先。可在選單選擇 **所有 MCP 工具改為手動核准**，儲存空清單。**Chat ON** 時，符合現有核准條件的工具可收到單次 **Allow**。變更清單後請從狀態列重新開啟 Chat 自動核准。
+舊版的 `codexAutoAccept.chat.allowedMcpTools` 設定不再生效。升級不會刪除已儲存的值；可以自行從 VS Code 使用者設定移除。
 
 ## 接受的提示
+
+CLI 依下列英文標題辨識終端畫面；Chat 依 App Server 請求辨識相同的操作類型。
 
 | 操作 | 支援的英文標題 | 同意範圍 |
 | --- | --- | --- |
@@ -73,11 +73,11 @@ Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及
 
 指令執行標題也支援 `Would you like to run the following command ?`，問號前可有空白或換行。同一核准的標題空白或換行改變時，不會重複送出輸入；Audit Log 保留當下可見的原始標題、Environment、理由與指令格式。
 
-核准須完整顯示單次同意 `(y)`、拒絕選項及確認提示。擴充套件以 `y` 選擇單次同意，與游標所在選項無關。同一核准重繪只會送出一次，結束後再次出現的同樣操作可另行核准。
+CLI 核准須完整顯示單次同意 `(y)`、拒絕選項及確認提示。擴充套件以 `y` 選擇單次同意，與游標所在選項無關。同一核准重繪只會送出一次，結束後再次出現的同樣操作可另行核准。
 
 指令、程式與 Git 操作使用相同的辨識規則。理由或指令內的 `needs your approval`、表單文字與反引號皆屬操作內容。
 
-一般選擇題、MCP 資料填寫表單、帳號登入、專案信任設定與未知提示保留手動回答。若你要手動處理某次操作核准，先關閉該終端的開關。
+一般選擇題、MCP 工具核准和資料填寫表單、帳號登入、專案信任設定與未知提示保留手動回答。若要手動處理其他操作核准，先關閉對應的 CLI 或 Chat 開關。
 
 在受支援的一般終端中，可直接執行 `codex`、`codex.exe`、`codex.cmd`、`codex.ps1`、完整路徑、PowerShell 的 `&` 啟動方式，以及 `npx @openai/codex`，包含 `resume`、`fork`。非互動子命令、管線、複合 shell 指令及自訂包裝程式不啟用自動輸入。CMD 專用終端只啟動 PATH 中的 `codex`。
 
@@ -89,20 +89,16 @@ Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及
 
 `approval.sent` 表示已送出單次核准輸入，包含 `kind` 與 `content`，不代表操作已成功執行。`content` 保留確認當下可見的核准標題、理由、指令、檔案差異或其他操作內容，排除核准選單及歷史畫面；換行、引號及控制字元以 JSON 跳脫保存。內容不自動摘要或遮罩，CLI 省略或畫面未顯示的資訊不補推。
 
-Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限。MCP 工具核准記錄 `kind: "mcp"`，`content` 包含伺服器及工具名稱。
+Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限；未提供的內容不補推。
 
 **Chat ON** 時，將滑鼠停在狀態列可查看上次略過的原因。Output 頻道中 `source: "chat"` 的 `approval.skipped` 會列出核准類型、`reason` 和 `reasonCode`，不記錄略過的指令、差異或工具參數。
 
 | 原因代碼 | 處理方式 |
 | --- | --- |
-| `reviewer_not_user` | 核對目前回合的審核者，官方自動審查仍由 Codex 處理 |
 | `turn_unverified`、`nonlocal_environment`、`workspace_unverified` | 確認對話在本機、此視窗的受信任工作區內，必要時另開新回合 |
-| `requires_user_confirmation`、`missing_single_accept` | 由本人處理，外掛不會改選整個工作階段的同意 |
-| `unsupported_request`、`unsupported_permissions`、`unsupported_mcp_request` | 請在側邊欄手動確認格式或權限範圍 |
+| `missing_single_accept` | 由本人處理，外掛不會改選整個工作階段的同意 |
+| `unsupported_request`、`unsupported_permissions` | 請在側邊欄手動確認格式或權限範圍 |
 | `audit_too_large` | 操作內容太大，請手動確認 |
-| `tool_not_allowlisted`、`preset_unverified` | 在 **管理 MCP 自動核准** 重新掃描並核對工具，儲存後再開啟 Chat |
-
-對於 `kind: "mcp"`，只有在能驗證此視窗工作區及工具名稱時才會提供 `mcpTool`，格式為 `伺服器/工具`。
 
 執行 **Developer: Open Logs Folder**，可在目前與過去工作階段的 `window*/exthost` 找到 `Codex Auto-Accept.log`（檔名前可能有編號）。VS Code 負責保存及清理。同一提示重繪會合併重複診斷，短暫不完整的畫面會等穩定後才記錄。
 

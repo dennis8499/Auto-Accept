@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -30,8 +30,6 @@
     "out/chatHost.js",
     "out/chatInstall.js",
     "out/chatIpc.js",
-    "out/chatMcp.js",
-    "out/chatMcpMenu.js",
     "out/chatProtocol.js",
     "out/chatRelay.js",
     "out/codexCommand.js",
@@ -43,21 +41,6 @@
     "resources/cmd-launcher.cmd"
   ],
   "contributes": {
-    "configuration": {
-      "title": "Codex Auto-Accept",
-      "properties": {
-        "codexAutoAccept.chat.allowedMcpTools": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
-          },
-          "default": [],
-          "scope": "machine",
-          "description": "Chat 自動核准開啟時，可單次核准的 MCP 工具，格式為伺服器/工具。設定未儲存時採用工作區已驗證的預設工具。儲存空清單可讓所有 MCP 工具恢復手動核准。"
-        }
-      }
-    },
     "commands": [
       {
         "command": "codexAutoAccept.openMenu",
@@ -85,11 +68,6 @@
       {
         "command": "codexAutoAccept.toggleChat",
         "title": "Codex Auto-Accept: 切換此視窗的 Codex Chat 自動核准",
-        "enablement": "isWindows && !remoteName"
-      },
-      {
-        "command": "codexAutoAccept.manageMcpTools",
-        "title": "Codex Auto-Accept: 管理 MCP 自動核准",
         "enablement": "isWindows && !remoteName"
       }
     ]
