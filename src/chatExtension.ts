@@ -2,8 +2,8 @@ import * as path from 'node:path';
 import type * as VSCode from 'vscode';
 import { AuditLog } from './auditLog';
 import { ChatHost, workspaceContains } from './chatHost';
-import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, chatSettingsConflict, CLI_SETTING,
-  configureChat, missingBridge, ownedBridge, restoreChat } from './chatInstall';
+import { bridgeMatches, bundledCodex, ChatInstall, ChatSettings, ChatSettingsBusy, chatSettingsConflict, CLI_SETTING,
+  configureChat, missingBridge, ownedBridge, restoreChat, updateManagedChat } from './chatInstall';
 import { localPath, CHAT_SKIP_REASONS } from './chatProtocol';
 
 export interface ChatStatus {
@@ -19,6 +19,7 @@ interface ChatSetup extends Omit<ChatStatus, 'active'> {
   version?: string;
   executable?: string;
   installation?: ChatInstall;
+  managedUpdate?: boolean;
 }
 
 export interface ChatControls extends VSCode.Disposable {
@@ -30,6 +31,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   if (process.platform !== 'win32' || process.arch !== 'x64' || !localPath(context.globalStorageUri?.fsPath)
     || vscode.env.uiKind !== vscode.UIKind.Desktop || vscode.env.remoteName) return undefined;
   const root = path.join(context.globalStorageUri.fsPath, 'chat');
+  const buildDirectory = context.asAbsolutePath('out');
   const settings: ChatSettings = {
     readCli: () => vscode.workspace.getConfiguration('chatgpt').inspect('cliExecutable')?.globalValue,
     readSyncExclusions: () => vscode.workspace.getConfiguration('settingsSync').inspect<string[]>('ignoredSettings')?.globalValue,
@@ -42,6 +44,13 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   let hostLauncher: string | undefined;
   let connectionError: string | undefined;
   let setup: ChatSetup;
+  let updating: Promise<void> | undefined;
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateError: string | undefined;
+  let busyAttempts = 0;
+  let suppressUpdate = false;
+  let disposed = false;
 
   function workspaceIssue(): string | undefined {
     if (vscode.workspace.getConfiguration('chatgpt').get('runCodexInWindowsSubsystemForLinux')) {
@@ -83,23 +92,37 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     const sync = settings.readSyncExclusions();
     const conflict = chatSettingsConflict(cli, canRestore, sync);
     if (conflict) return { label: '設定衝突', detail: detected + conflict, canRestore };
-    const ready = owned && sync?.includes(CLI_SETTING) && bridgeMatches(owned, bundle, process.execPath);
+    const ready = owned && sync?.includes(CLI_SETTING) && bridgeMatches(owned, bundle, process.execPath, buildDirectory);
     const available = { officialDirectory: extension.extensionPath, version, executable: bundle.executable, canRestore };
     if (missing) {
-      return { ...available, label: '需修復', action: 'configure',
+      return { ...available, label: '需修復', action: 'configure', managedUpdate: true,
         detail: detected + '本機轉接器設定檔已遺失。選擇修復設定以重建，或還原為官方預設啟動方式。' };
     }
     if (ready) {
       return { ...available, installation: owned, label: '等連線', action: 'reload',
         detail: detected + '等待此視窗的官方 Codex Chat 連線。請開啟 Codex 側邊欄，或重新載入 VS Code。' };
     }
-    return { ...available, label: owned ? '需修復' : '未設定', action: 'configure',
+    return { ...available, label: owned ? '需修復' : '未設定', action: 'configure', managedUpdate: !!owned,
       detail: detected + (owned ? '請更新本機轉接器設定。' : '請設定 Codex Chat 自動核准。') };
   }
 
   function getStatus(): ChatStatus {
     const { label, detail, action, canRestore, version } = setup;
     const active = host?.active === true;
+    if (setup.managedUpdate && (updating || updateTimer)) {
+      return { label: '更新中', detail: '正在更新此設定檔的 Codex Chat 轉接器。', active: false, canRestore };
+    }
+    if (setup.managedUpdate && updateError) {
+      return { label: '更新失敗', detail: updateError, action: 'configure', active: false, canRestore };
+    }
+    if (host?.sessionIssue) {
+      const issue = host.sessionIssue;
+      return { label: issue === 'source_unverified' ? '來源待確認' : issue === 'bridge_unverified' ? '需重新載入' : '協定待確認',
+        active: false, canRestore, action: 'reload',
+        detail: issue === 'source_unverified' ? '無法核對目前使用的官方 Codex 執行檔。請重新載入視窗。'
+          : issue === 'bridge_unverified' ? '目前 Chat 程序使用舊版轉接器。請重新載入視窗後再開啟自動核准。'
+            : '無法確認目前 App Server 的握手格式。請從官方側邊欄處理待核准操作。' };
+    }
     if (host?.connected) {
       const detected = version ? '官方 Codex ' + version + '。' : '已連線至官方 Codex。';
       const review = active && host.hasAutoReview;
@@ -115,16 +138,48 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     if (setup.installation && connectionError) {
       return { label: '連線失敗', detail: connectionError, action: 'reload', active, canRestore };
     }
-    if (host?.sessionIssue) {
-      const source = host.sessionIssue === 'source_unverified';
-      return { label: source ? '來源待確認' : '協定待確認', active, canRestore, action: 'reload',
-        detail: source ? '無法核對目前使用的官方 Codex 執行檔。請重新載入視窗，並從官方側邊欄處理待核准操作。'
-          : '無法確認目前 App Server 的握手格式。請從官方側邊欄處理待核准操作。' };
-    }
     return { label, detail, action, active, canRestore };
   }
 
+  function scheduleManagedUpdate(): void {
+    if (disposed || suppressUpdate || updating || updateTimer || updateError || !setup.managedUpdate
+      || !setup.officialDirectory) return;
+    const officialDirectory = setup.officialDirectory;
+    const previous = settings.readCli();
+    updating = updateManagedChat(settings, root, buildDirectory, process.execPath, officialDirectory,
+      () => !disposed && !suppressUpdate && !workspaceIssue()
+        && vscode.extensions.getExtension('openai.chatgpt')?.extensionPath === officialDirectory).then(installation => {
+      busyAttempts = 0;
+      updating = undefined;
+      if (disposed) return;
+      refresh();
+      if (installation && installation.launcher !== previous && !suppressUpdate) {
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = undefined;
+          if (!disposed && !suppressUpdate && !host?.connected && settings.readCli() === installation.launcher
+            && vscode.extensions.getExtension('openai.chatgpt')?.isActive) {
+            offerReload('Codex Chat 轉接器已自動更新。請重新載入視窗後，再開啟 Chat 自動核准。');
+          }
+        }, 2000);
+        reloadTimer.unref();
+      }
+    }, error => {
+      updating = undefined;
+      if (disposed || suppressUpdate) return;
+      if (error instanceof ChatSettingsBusy && busyAttempts++ < 8) {
+        updateTimer = setTimeout(() => { updateTimer = undefined; refresh(); }, 250);
+        updateTimer.unref();
+      } else {
+        updateError = 'Codex Chat 轉接器無法自動更新。請選擇修復設定，或還原 Codex Chat 設定。';
+        audit.write('watch.error', undefined, { source: 'chat', reason: updateError }, 'warn');
+      }
+      onChange();
+    });
+  }
+
   function refresh(): void {
+    if (disposed) return;
     setup = inspectSetup();
     const { installation, executable } = setup;
     if (installation?.launcher !== hostLauncher) {
@@ -146,6 +201,12 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
           }));
       }
     } else if (executable) host?.setCodexExecutable(executable);
+    if (!setup.managedUpdate) {
+      clearTimeout(updateTimer);
+      updateTimer = undefined;
+      updateError = undefined;
+      busyAttempts = 0;
+    } else scheduleManagedUpdate();
     onChange();
   }
 
@@ -157,29 +218,44 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
 
   const registrations = [
     vscode.commands.registerCommand('codexAutoAccept.configureChat', async () => {
-      refresh();
-      if (!setup.officialDirectory) {
-        void vscode.window.showInformationMessage(setup.detail);
-        return;
-      }
+      suppressUpdate = true;
+      clearTimeout(updateTimer);
+      updateTimer = undefined;
       try {
-        await configureChat(settings, root, context.asAbsolutePath('out'), process.execPath, setup.officialDirectory);
+        if (updating) await updating;
+        updateError = undefined;
+        refresh();
+        if (!setup.officialDirectory) {
+          void vscode.window.showInformationMessage(setup.detail);
+          return;
+        }
+        await configureChat(settings, root, buildDirectory, process.execPath, setup.officialDirectory);
         refresh();
         if (!host?.connected) offerReload('Codex Chat 自動核准已設定。重新載入 VS Code 後可從狀態列選單切換。');
       } catch (error) {
         void vscode.window.showWarningMessage('Codex Chat 設定失敗：' + (error instanceof Error ? error.message : String(error)));
+      } finally {
+        suppressUpdate = false;
+        refresh();
       }
     }),
     vscode.commands.registerCommand('codexAutoAccept.restoreChat', async () => {
+      suppressUpdate = true;
+      clearTimeout(updateTimer);
+      updateTimer = undefined;
       try {
+        if (updating) await updating;
         if (await restoreChat(settings, root)) {
-          refresh();
           offerReload('已還原 Codex CLI 路徑。請重新載入 VS Code。');
         } else {
           void vscode.window.showInformationMessage('目前的 Codex CLI 路徑不屬於 Codex Auto-Accept。');
         }
       } catch (error) {
         void vscode.window.showWarningMessage('Codex Chat 還原失敗：' + (error instanceof Error ? error.message : String(error)));
+      } finally {
+        suppressUpdate = false;
+        updateError = undefined;
+        refresh();
       }
     }),
     vscode.commands.registerCommand('codexAutoAccept.toggleChat', async () => {
@@ -207,6 +283,9 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
   return {
     getStatus,
     dispose() {
+      disposed = true;
+      clearTimeout(updateTimer);
+      clearTimeout(reloadTimer);
       host?.dispose();
       for (const item of registrations) item.dispose();
     },

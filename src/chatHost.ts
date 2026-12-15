@@ -1,9 +1,9 @@
 import { createServer, Server, Socket } from 'node:net';
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { equalPath } from './chatInstall';
+import { BRIDGE_REVISION, equalPath } from './chatInstall';
 import { ChatPeer, authenticateChatPeer, chatPipe } from './chatIpc';
-import { AppServerStatus, asId, isChatSkipReason, JsonObject, localPath, ChatSkip } from './chatProtocol';
+import { AppServerStatus, asId, isChatSkipDetail, isChatSkipReason, JsonObject, localPath, ChatSkip } from './chatProtocol';
 import type { ApprovalKind } from './approvalPrompt';
 
 export interface ChatAudit {
@@ -20,6 +20,8 @@ interface ReadyPeer {
   generation: number;
   automaticReview?: boolean;
 }
+
+type SessionIssue = Exclude<AppServerStatus, 'ready'> | 'bridge_unverified';
 
 export function workspaceContains(roots: readonly string[], cwd: string): boolean {
   const directory = localPath(cwd);
@@ -40,7 +42,7 @@ export class ChatHost {
   private readonly server: Server;
   private readonly sockets = new Set<Socket>();
   private readonly peers = new Map<ChatPeer, ReadyPeer>();
-  private readonly sessionIssues = new Map<ChatPeer, Exclude<AppServerStatus, 'ready'>>();
+  private readonly sessionIssues = new Map<ChatPeer, SessionIssue>();
   private timer?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private enabled = false;
@@ -81,12 +83,12 @@ export class ChatHost {
     this.server.listen(chatPipe(pid));
   }
 
-  get connected(): boolean { return this.peers.size > 0; }
+  get connected(): boolean { return this.peers.size > 0 && this.sessionIssues.size === 0; }
   get active(): boolean { return this.committed; }
   get hasAutoReview(): boolean { return [...this.peers.values()].some(peer => peer.automaticReview); }
   get lastSkip(): ChatSkip['reasonCode'] | undefined { return this.lastSkipReason; }
   get changing(): boolean { return [...this.peers.values()].some(state => state.generation !== this.generation); }
-  get sessionIssue(): Exclude<AppServerStatus, 'ready'> | undefined { return this.sessionIssues.values().next().value; }
+  get sessionIssue(): SessionIssue | undefined { return this.sessionIssues.values().next().value; }
   toggle(): void {
     if (this.connected && !this.changing) this.setEnabled(!this.enabled);
   }
@@ -132,15 +134,17 @@ export class ChatHost {
   private receiveAppServer(peer: ChatPeer, message: JsonObject): void {
     if (this.closed || message.type !== 'appServer') return peer.close();
     const executable = localPath(message.executable);
-    if (message.status === 'ready' && executable && equalPath(executable, this.codexExecutable)) {
+    if (message.status === 'ready' && executable && equalPath(executable, this.codexExecutable)
+      && message.bridgeRevision === BRIDGE_REVISION) {
       if (!this.peers.has(peer)) this.addPeer(peer);
       return;
     }
     const reason = message.status === 'source_unverified' || !executable || !equalPath(executable, this.codexExecutable)
-      ? 'source_unverified' : 'protocol_unverified';
+      ? 'source_unverified' : message.status === 'ready' && message.bridgeRevision !== BRIDGE_REVISION
+        ? 'bridge_unverified' : 'protocol_unverified';
     this.sessionIssues.set(peer, reason);
     peer.receive = () => {};
-    if (this.dropPeer(peer)) this.setEnabled(false);
+    if (this.dropPeer(peer) || this.peers.size > 0) this.setEnabled(false);
     else this.onChange();
   }
 
@@ -197,7 +201,10 @@ export class ChatHost {
     } else if (message.type === 'skipped' && armed && isChatSkipReason(message.reasonCode)) {
       if (message.kind !== 'unknown' && !APPROVAL_KINDS.includes(message.kind as ApprovalKind)) return;
       const kind = message.kind as ChatSkip['kind'];
-      this.recordSkip({ kind, reasonCode: message.reasonCode });
+      const detailCode = message.reasonCode === 'unsupported_request' && isChatSkipDetail(message.detailCode)
+        ? message.detailCode : undefined;
+      this.recordSkip(detailCode ? { kind, reasonCode: message.reasonCode, detailCode }
+        : { kind, reasonCode: message.reasonCode });
     } else if (message.type === 'sent') {
       const { requestId, threadId, turnId, kind, content } = message;
       if (asId(requestId) !== undefined && typeof threadId === 'string' && typeof turnId === 'string'

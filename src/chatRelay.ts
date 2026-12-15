@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { readBridge, relayBackend } from './chatInstall';
+import { BRIDGE_REVISION, readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
 import { AppServerStatus, ChatApproval, ChatApprovals, chatInitializeRequest, chatInitializeResult,
   JsonObject, ChatSkipDiagnostic, parseObject, RequestId } from './chatProtocol';
@@ -106,9 +106,9 @@ export class RelayApprovals {
     if (this.enabled && this.canWrite()) this.send({ type: 'review', generation: this.generation, automatic });
   }
 
-  reportSkip({ kind, reasonCode }: ChatSkipDiagnostic): void {
+  reportSkip(diagnostic: ChatSkipDiagnostic): void {
     if (!this.enabled || !this.canWrite()) return;
-    this.send({ type: 'skipped', generation: this.generation, kind, reasonCode });
+    this.send({ type: 'skipped', generation: this.generation, ...diagnostic });
   }
 
   close(): void {
@@ -156,7 +156,8 @@ function relay(): void {
     automatic => control?.reportReview(automatic));
   const canConnect = () => ideServer && status !== undefined && !stopping && alive(launcherPid) && codex.stdin.writable;
   const canWrite = () => status === 'ready' && canConnect();
-  const announce = () => authenticatedPeer?.send({ type: 'appServer', executable: backend.executable, status });
+  const announce = () => authenticatedPeer?.send({ type: 'appServer', executable: backend.executable,
+    status, bridgeRevision: BRIDGE_REVISION });
   const clearApprovals = () => {
     control?.close();
     control = undefined;

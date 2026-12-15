@@ -43,17 +43,17 @@ Chat 啟動器的執行環境目標為 Windows 10 1803 以上或 Windows 11，�
 
 **不限制 Codex Chat 或 CLI 的版本號。** CLI 依互動式指令和畫面上的核准選項判斷。Chat 核對官方擴充套件 `openai.chatgpt` 內附的執行檔、App Server 握手與請求的類型和同意範圍，版本資訊僅供診斷。更新後會重新尋找官方執行檔，必要時使用 VS Code 登錄的唯一官方套件。Chat 會忽略不影響辨識類型的額外欄位；若官方更改授權語意，請先手動處理。
 
-1. 開啟受信任的本機資料夾。從狀態列選單選取 **Codex Chat · 未設定**（或 **需修復**），再重新載入 VS Code。也可執行 `codexAutoAccept.configureChat`。
+1. 開啟受信任的本機資料夾。首次使用時，從狀態列選單選取 **Codex Chat · 未設定**，再重新載入 VS Code。也可執行 `codexAutoAccept.configureChat`。
 2. 開啟官方 Codex 側邊欄後，從狀態列選單或 `codexAutoAccept.toggleChat` 切換此視窗的 Chat 開關。視窗重新載入、轉接器斷線或工作區變動時回到 OFF。
 3. 要復原啟動方式，請執行 **還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
 
-**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後如顯示 **需修復**，請選取該項更新本機轉接器。
+**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後，套件會核對並自動更新由自己管理的轉接器；舊程序仍在使用時會提示重新載入，不會強制中斷視窗。更新或重新載入後 Chat 預設為 OFF。**更新失敗**時，可選取該項重試或還原設定。
 
-**重新安裝後無法開啟 Chat 或日誌顯示 `chat-launcher.exe ENOENT`** 時，選擇 **Codex Chat · 需修復 → 修復設定**，再重新載入視窗。即使整個轉接器目錄遺失，也能重建目前設定檔內由此外掛產生的路徑。若要先恢復官方 Chat，選擇 **還原 Codex Chat 設定**。原始 `bridge.json` 已遺失時，還原會重設失效路徑並保留原有的 Settings Sync 排除清單。無法辨識的自訂路徑或損壞的設定檔仍會顯示 **設定衝突**，請在 VS Code 使用者設定檢查 `chatgpt.cliExecutable`。
+**重新安裝後無法開啟 Chat 或日誌顯示 `chat-launcher.exe ENOENT`** 時，請等待受管理的轉接器自動更新，再重新載入視窗。即使整個轉接器目錄遺失，也能重建目前設定檔內由此外掛產生的路徑。若要先恢復官方 Chat，選擇 **還原 Codex Chat 設定**。原始 `bridge.json` 已遺失時，還原會重設失效路徑並保留原有的 Settings Sync 排除清單。無法辨識的自訂路徑或損壞的設定檔仍會顯示 **設定衝突**，請在 VS Code 使用者設定檢查 `chatgpt.cliExecutable`。
 
 設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
 
-Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可辨識的本回合權限請求。回合工作目錄必須位於此視窗的受信任本機工作區內。指令請求若明確提供選項，必須包含單次同意；未提供選項時採用 CLI 的單次同意預設值。符合條件的本人確認請求也會自動同意。一般提問、MCP 工具核准及資料填寫表單由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
+Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可辨識的本回合權限請求。回合工作目錄必須位於此視窗的受信任本機工作區內。明確辨識為指令執行核准時，也支援新增的字串類型；若請求提供選項，必須包含單次同意，未提供選項時採用 CLI 的單次同意預設值。符合條件的本人確認請求也會自動同意。一般提問、MCP 工具核准及資料填寫表單由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
 
 **ON（官方審查中）** 表示此視窗有回合使用 Codex 的自動審查。外掛會處理官方 App Server 實際送到此視窗的合格核准，不變更 `config.toml` 或覆寫官方已作出的審查結果。若官方審查未向外掛發出核准請求，就不會產生該筆請求的送出或略過紀錄。
 
@@ -91,7 +91,7 @@ CLI 核准須完整顯示單次同意 `(y)`、拒絕選項及確認提示。擴�
 
 Chat 核准使用同一個 Output 頻道，`approval.sent` 另帶 `source: "chat"`、`threadId`、`turnId` 與 `requestId`。`content` 依 App Server 提供的操作欄位記錄理由、指令、檔案差異或請求的權限；未提供的內容不補推。
 
-**Chat ON** 時，將滑鼠停在狀態列可查看上次略過的原因。Output 頻道中 `source: "chat"` 的 `approval.skipped` 會列出核准類型、`reason` 和 `reasonCode`，不記錄略過的指令、差異或工具參數。
+**Chat ON** 時，將滑鼠停在狀態列可查看上次略過的原因。Output 頻道中 `source: "chat"` 的 `approval.skipped` 會列出核准類型、`reason` 和 `reasonCode`；無法辨識的請求可能另有 `detailCode`（`missing_params`、`unsupported_method`、`invalid_command_kind` 或 `invalid_network_context`），不記錄略過的指令、路徑、差異或工具參數。
 
 | 原因代碼 | 處理方式 |
 | --- | --- |

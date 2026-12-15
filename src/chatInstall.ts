@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { asObject, JsonObject } from './chatProtocol';
 
 const BRIDGE_MANIFEST = 'bridge.json';
-const BRIDGE_REVISION = 9;
+export const BRIDGE_REVISION = 10;
 export const LAUNCHER = 'chat-launcher.exe';
 export const CLI_SETTING = 'chatgpt.cliExecutable';
 const BRIDGE_FILES = [LAUNCHER, LAUNCHER + '.config', 'chatRelay.js', 'chatProtocol.js', 'chatIpc.js', 'chatInstall.js'];
@@ -95,10 +95,14 @@ export function bundledCodex(extensionDirectory: string): BundledCodex | undefin
   }
 }
 
-export function bridgeMatches(installation: ChatInstall, bundled: BundledCodex, codePath: string): boolean {
-  return installation.bridgeRevision === BRIDGE_REVISION && equalPath(installation.extensionsRoot, bundled.extensionsRoot)
-    && equalPath(installation.codePath, codePath)
-    && BRIDGE_FILES.every(file => existsSync(path.join(path.dirname(installation.launcher), file)));
+export function bridgeMatches(installation: ChatInstall, bundled: BundledCodex, codePath: string,
+  buildDirectory: string): boolean {
+  if (installation.bridgeRevision !== BRIDGE_REVISION || !equalPath(installation.extensionsRoot, bundled.extensionsRoot)
+    || !equalPath(installation.codePath, codePath)) return false;
+  try {
+    return BRIDGE_FILES.every(file => readFileSync(path.join(path.dirname(installation.launcher), file))
+      .equals(readFileSync(path.join(buildDirectory, file))));
+  } catch { return false; }
 }
 
 export function relayBackend(installation: ChatInstall, inheritedPath: string | undefined):
@@ -150,13 +154,17 @@ export function chatSettingsConflict(cli: unknown, managed: boolean,
   return undefined;
 }
 
+export class ChatSettingsBusy extends Error {
+  constructor() { super('另一個視窗正在設定或還原 Codex Chat。'); }
+}
+
 async function withSettingsLock<T>(root: string, action: () => Promise<T>): Promise<T> {
   const key = createHash('sha256').update(path.resolve(root).toLowerCase()).digest('hex').slice(0, 24);
   const address = '\\\\.\\pipe\\codex-auto-accept-chat-settings-' + key;
   const lock = createServer(socket => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     lock.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE'
-      ? new Error('另一個視窗正在設定或還原 Codex Chat。') : error));
+      ? new ChatSettingsBusy() : error));
     lock.listen(address, resolve);
   });
   try { return await action(); }
@@ -173,17 +181,33 @@ async function removeOwnedExclusion(settings: ChatSettings, installation: ChatIn
 
 export async function configureChat(settings: ChatSettings, root: string, buildDirectory: string,
   codePath: string, officialDirectory: string): Promise<ChatInstall> {
+  const installation = await installChat(settings, root, buildDirectory, codePath, officialDirectory, false);
+  if (!installation) throw new Error('Codex Chat 設定已變更。');
+  return installation;
+}
+
+/** Update only an existing managed path, including a recognized orphaned installation. */
+export async function updateManagedChat(settings: ChatSettings, root: string, buildDirectory: string,
+  codePath: string, officialDirectory: string, canUpdate: () => boolean = () => true): Promise<ChatInstall | undefined> {
+  return installChat(settings, root, buildDirectory, codePath, officialDirectory, true, canUpdate);
+}
+
+async function installChat(settings: ChatSettings, root: string, buildDirectory: string,
+  codePath: string, officialDirectory: string, managedOnly: boolean,
+  canUpdate: () => boolean = () => true): Promise<ChatInstall | undefined> {
   return withSettingsLock(root, async () => {
     const currentCli = settings.readCli();
     const owned = ownedBridge(root, currentCli);
     const previousSync = settings.readSyncExclusions();
-    const conflict = chatSettingsConflict(currentCli, !!owned || missingBridge(root, currentCli), previousSync);
+    const managed = !!owned || missingBridge(root, currentCli);
+    if (managedOnly && (!managed || !canUpdate())) return undefined;
+    const conflict = chatSettingsConflict(currentCli, managed, previousSync);
     if (conflict) throw new Error(conflict);
     const bundled = bundledCodex(officialDirectory);
     if (!bundled || !existsSync(codePath)) {
       throw new Error('找不到 VS Code Desktop 或官方擴充套件內附的 Windows x64 Codex。');
     }
-    if (owned && previousSync?.includes(CLI_SETTING) && bridgeMatches(owned, bundled, codePath)) return owned;
+    if (owned && previousSync?.includes(CLI_SETTING) && bridgeMatches(owned, bundled, codePath, buildDirectory)) return owned;
     const previousCli = owned ? owned.previousCli : currentCli === null ? null : undefined;
     mkdirSync(root, { recursive: true });
     const directory = mkdtempSync(path.join(root, 'v1-'));
@@ -201,9 +225,12 @@ export async function configureChat(settings: ChatSettings, root: string, buildD
     };
     for (const file of BRIDGE_FILES) copyFileSync(path.join(buildDirectory, file), path.join(directory, file));
     writeFileSync(path.join(directory, BRIDGE_MANIFEST), JSON.stringify(installation), { flag: 'wx', mode: 0o600 });
+    if (!bridgeMatches(installation, bundled, codePath, buildDirectory)) throw new Error('本機轉接器檔案驗證失敗。');
+    if (managedOnly && !canUpdate()) return undefined;
     try {
       if (needsSyncWrite) await settings.writeSyncExclusions([...(previousSync ?? []), CLI_SETTING]);
-      if (!settings.readSyncExclusions()?.includes(CLI_SETTING) || settings.readCli() !== currentCli) {
+      if ((managedOnly && !canUpdate()) || !settings.readSyncExclusions()?.includes(CLI_SETTING)
+        || settings.readCli() !== currentCli) {
         throw new Error('安裝期間 VS Code 設定已變更，請重新執行設定指令。');
       }
       await settings.writeCli(installation.launcher);

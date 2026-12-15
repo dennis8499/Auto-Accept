@@ -58,15 +58,24 @@ export const CHAT_SKIP_REASONS = {
 
 export type ChatSkipReason = keyof typeof CHAT_SKIP_REASONS;
 
+export const CHAT_SKIP_DETAILS = ['missing_params', 'unsupported_method', 'invalid_command_kind',
+  'invalid_network_context'] as const;
+export type ChatSkipDetail = typeof CHAT_SKIP_DETAILS[number];
+
 export interface ChatSkip {
   kind: ApprovalKind | 'unknown';
   reasonCode: ChatSkipReason;
+  detailCode?: ChatSkipDetail;
 }
 
 export type ChatSkipDiagnostic = ChatSkip;
 
 export function isChatSkipReason(value: unknown): value is ChatSkipReason {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CHAT_SKIP_REASONS, value);
+}
+
+export function isChatSkipDetail(value: unknown): value is ChatSkipDetail {
+  return typeof value === 'string' && (CHAT_SKIP_DETAILS as readonly string[]).includes(value);
 }
 
 interface Scope {
@@ -194,7 +203,7 @@ export class ChatApprovals {
     const params = asObject(message.params);
     if (!params) {
       if (id !== undefined && method.endsWith('/requestApproval')) {
-        this.onSkipped({ kind: 'unknown', reasonCode: 'unsupported_request' });
+        this.onSkipped({ kind: 'unknown', reasonCode: 'unsupported_request', detailCode: 'missing_params' });
       }
       return undefined;
     }
@@ -396,8 +405,8 @@ export class ChatApprovals {
       : method === 'item/commandExecution/requestApproval'
         ? params.kind === 'writeStdin' ? 'input' : params.networkApprovalContext != null ? 'network' : 'command'
         : 'unknown';
-    const skip = (reasonCode: ChatSkipReason) => {
-      this.onSkipped({ kind: type, reasonCode });
+    const skip = (reasonCode: ChatSkipReason, detailCode?: ChatSkipDetail) => {
+      this.onSkipped(detailCode ? { kind: type, reasonCode, detailCode } : { kind: type, reasonCode });
       return undefined;
     };
     const turn = threadId && turnId ? this.turns.get(turnKey(threadId, turnId)) : undefined;
@@ -415,9 +424,9 @@ export class ChatApprovals {
     if (method === 'item/commandExecution/requestApproval') {
       const started = itemId ? turn.commands.get(itemId) : undefined;
       const commandKind = params.kind ?? 'command';
-      if (commandKind !== 'command' && commandKind !== 'writeStdin' && commandKind !== 'humanCommand') {
-        return skip('unsupported_request');
-      }
+      // The method identifies a command execution approval; future string kinds
+      // need not change its one-time decision or the verified workspace scope.
+      if (typeof commandKind !== 'string' || !commandKind.trim()) return skip('unsupported_request', 'invalid_command_kind');
       // The CLI's legacy default includes the one-time accept when this field is absent.
       if (params.availableDecisions != null &&
         (!Array.isArray(params.availableDecisions) || !params.availableDecisions.includes('accept'))) {
@@ -425,7 +434,7 @@ export class ChatApprovals {
       }
       if (params.networkApprovalContext != null && commandKind !== 'writeStdin') {
         const network = asObject(params.networkApprovalContext);
-        if (!network) return skip('unsupported_request');
+        if (!network) return skip('unsupported_request', 'invalid_network_context');
         kind = 'network';
         content = { reason, host: network.host, protocol: network.protocol };
       } else {
@@ -449,7 +458,7 @@ export class ChatApprovals {
       result = { permissions, scope: 'turn' };
       content = { reason, permissions };
     } else {
-      return skip('unsupported_request');
+      return skip('unsupported_request', 'unsupported_method');
     }
     const approval = { requestId, threadId, turnId, cwd, kind, content: JSON.stringify(content), result };
     this.pending.set(requestId, approval);

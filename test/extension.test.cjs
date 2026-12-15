@@ -373,7 +373,11 @@ test('The Chat menu updates when the official extension or CLI settings change',
 
   chatSetup.settings['chatgpt.cliExecutable'] = path.join(chatSetup.storage, 'chat', 'v1-2Su2FM', 'chat-launcher.exe');
   h.events.configuration.fire({ affectsConfiguration: key => key === 'chatgpt.cliExecutable' });
-  assert.match(h.status.text, /Chat 需修復$/);
+  assert.match(h.status.text, /Chat 更新中$/);
+  for (let attempt = 0; attempt < 100 && !h.status.text.endsWith('Chat 更新失敗'); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.match(h.status.text, /Chat 更新失敗$/);
   const repair = h.openMenu();
   const actions = h.quickPicks.at(-1);
   assert.match(actions.items[1].description, /修復設定/);

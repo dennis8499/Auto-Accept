@@ -322,25 +322,45 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
         window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase());
     }, 'First isolated extension host did not start', STARTUP_TIMEOUT);
     assert.equal(fs.existsSync(staleLauncher), false);
-    const configured = await perform(first, 'configure');
-    assert.ok(configured.cliExecutable?.endsWith('chat-launcher.exe'), 'configure installed the launcher');
+    let configured = await until(async () => {
+      const result = await perform(first, 'inspect');
+      return result.cliExecutable && result.cliExecutable.toLowerCase() !== staleLauncher.toLowerCase()
+        && fs.existsSync(result.cliExecutable) ? result : undefined;
+    }, 'The missing managed bridge was not updated automatically');
+    assert.ok(configured.cliExecutable?.endsWith('chat-launcher.exe'), 'automatic update installed the launcher');
     assert.notEqual(configured.cliExecutable.toLowerCase(), staleLauncher.toLowerCase());
     assert.ok(fs.existsSync(configured.cliExecutable));
     assert.ok(fs.existsSync(path.join(path.dirname(configured.cliExecutable), 'bridge.json')));
     assert.deepEqual(configured.ignoredSettings, ['editor.fontSize', 'chatgpt.cliExecutable']);
-    pass('chat-repair-missing-bridge-and-application-setting');
+    pass('chat-automatically-repairs-missing-managed-bridge');
     inspector = await openInspector(port, until, signal);
-    async function reloadFirst() {
+    async function reloadFirst(previousLauncher) {
       const before = new Set(windows().map(window => window.pid));
+      const existingTargets = new Set((await inspector.send('Target.getTargets')).targetInfos.map(target => target.targetId));
       await perform(first, 'reload');
       first = await until(() => windows().find(window => !before.has(window.pid)
         && window.workspace?.toLowerCase() === workspace('Chat Integration One').toLowerCase()),
       'Configured VS Code window did not reload', STARTUP_TIMEOUT);
+      if (previousLauncher) {
+        configured = await until(async () => {
+          const result = await perform(first, 'inspect');
+          return result.cliExecutable && result.cliExecutable.toLowerCase() !== previousLauncher.toLowerCase()
+            && fs.existsSync(result.cliExecutable) ? result : undefined;
+        }, 'The modified bridge was not updated automatically');
+        // The official extension may already have started against the old
+        // launcher before our update; the user can reload without losing work.
+        return reloadFirst();
+      }
       await perform(first, 'sidebar');
       await perform(first, 'newChat');
-      return findView(inspector, 'Chat Integration One', until);
+      return findView(inspector, 'Chat Integration One', until, existingTargets);
     }
-    let view = await reloadFirst();
+    const previousLauncher = configured.cliExecutable;
+    fs.writeFileSync(path.join(path.dirname(previousLauncher), 'chatProtocol.js'), 'outdated protocol fixture');
+    let view = await reloadFirst(previousLauncher);
+    assert.deepEqual(fs.readFileSync(path.join(path.dirname(configured.cliExecutable), 'chatProtocol.js')),
+      fs.readFileSync(path.join(tested, 'out', 'chatProtocol.js')));
+    pass('chat-automatically-replaces-modified-current-revision-bridge');
     const worked = label => provider.requests.some(item => item.label === label && JSON.stringify(item.output)
       ?.includes('chat-executed-' + label));
     const visibleApproval = target => sidebar(inspector, target.view, 'return !!(' + allowButton + ');');
@@ -362,7 +382,13 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     await until(() => state(view, 'ON'), 'Window could not switch Chat ON');
     assert.ok(await inspect(inspector, view.workbench, `(${statusItems})[0]?.innerText.includes('CLI 無終端')`));
     await until(() => worked('one'), 'The enabled Codex Chat window did not approve');
+    await until(async () => !(await visibleApproval(view)), 'The accepted approval card did not disappear');
     pass('chat-off-to-on-answers-native-pending-approval');
+
+    await sendPrompt(inspector, view, 'already-on', until);
+    await until(() => worked('already-on'), 'Chat ON did not automatically approve the next command');
+    await until(async () => !(await visibleApproval(view)), 'The Chat ON approval card did not disappear');
+    pass('chat-on-automatically-approves-command-and-clears-card');
 
     await sendPrompt(inspector, view, 'mcp', until);
     await until(() => sidebar(inspector, view.view, `
@@ -402,6 +428,30 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     await acceptManually(other, 'two');
     pass('chat-two-windows-sharing-workspace-keep-separate-approval-state');
 
+    const liveLauncher = configured.cliExecutable;
+    fs.writeFileSync(path.join(path.dirname(liveLauncher), 'chatProtocol.js'), 'outdated live protocol fixture');
+    await perform(first, 'toggle');
+    configured = await until(async () => {
+      const result = await perform(first, 'inspect');
+      return result.cliExecutable && result.cliExecutable.toLowerCase() !== liveLauncher.toLowerCase()
+        && fs.existsSync(result.cliExecutable) ? result : undefined;
+    }, 'An active stale bridge was not updated');
+    await until(async () => {
+      if (await state(other, '連線失敗')) throw Error('The second window could not rebind after a bridge update');
+      return await state(other, '等連線') || await state(other, 'OFF');
+    }, 'The second window did not disarm after the bridge update');
+    assert.equal(await state(view, 'ON'), false);
+    pass('chat-live-bridge-update-disarms-both-windows');
+
+    view = await reloadFirst();
+    await until(() => state(view, 'OFF'), 'The updated window did not start OFF');
+    await perform(first, 'toggle');
+    await until(() => state(view, 'ON'), 'The updated window did not reconnect');
+    await sendPrompt(inspector, view, 'hot-updated', until);
+    await until(() => worked('hot-updated'), 'The updated bridge did not approve the next command');
+    await until(async () => !(await visibleApproval(view)), 'The updated approval card did not disappear');
+    pass('chat-live-update-reconnects-and-approves-after-reload');
+
     const tree = await until(() => findLauncherTree(first, configured.cliExecutable),
       'The isolated launcher process was not found');
     assert.equal(tree.relay.length, 1);
@@ -425,10 +475,10 @@ withIntegrationRun(repo, 'chat', async ({ base, evidence, logs, signal, launch }
     await acceptManually(view, 'restored');
     const entries = await until(() => {
       const records = auditRecords(logs);
-      return records.length >= 2 ? records : undefined;
+      return records.length >= 4 ? records : undefined;
     }, 'The native Chat audit record was not persisted');
-    assert.equal(entries.length, 2);
-    for (const label of ['one', 'relaunched']) {
+    assert.equal(entries.length, 4);
+    for (const label of ['one', 'already-on', 'relaunched', 'hot-updated']) {
       assert.equal(entries.filter(record => record.kind === 'command'
         && record.content.includes('chat-executed-' + label)).length, 1);
     }

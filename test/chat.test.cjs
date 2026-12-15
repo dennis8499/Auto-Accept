@@ -8,6 +8,7 @@ const { Readable, Writable } = require('node:stream');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ChatApprovals, chatInitializeRequest, chatInitializeResult } = require('../out/chatProtocol');
 const { ChatHost, workspaceContains } = require('../out/chatHost');
+const { BRIDGE_REVISION } = require('../out/chatInstall');
 const { ChatPeer, authenticateChatPeer, chatPipe, MAX_FRAME_BYTES } = require('../out/chatIpc');
 const { RelayApprovals, forwardLines } = require('../out/chatRelay');
 
@@ -173,6 +174,18 @@ test('Chat follows the CLI default once decision, but respects an explicit decis
   }
 });
 
+test('Chat accepts a future command kind only within the verified single-approval method', () => {
+  const skipped = [];
+  const current = tracker({ onSkipped: entry => skipped.push(entry) });
+  assert.deepEqual(current.observeServer(request(commandMethod, 56, { kind: 'futureCommand' }))?.result,
+    { decision: 'accept' });
+  assert.equal(current.observeServer(request(commandMethod, 57,
+    { kind: 'futureCommand', availableDecisions: ['acceptForSession', 'decline'] })), undefined);
+  assert.deepEqual(skipped.pop(), { kind: 'command', reasonCode: 'missing_single_accept' });
+  assert.equal(current.observeServer(request(commandMethod, 58, { kind: 'futureCommand', turnId: 'unverified' })), undefined);
+  assert.deepEqual(skipped.pop(), { kind: 'command', reasonCode: 'turn_unverified' });
+});
+
 test('Chat handles human confirmation and automatic-review requests like visible CLI approvals', () => {
   const current = tracker({ reviewer: 'autoReview' });
   assert.equal(current.hasAutoReview, true);
@@ -193,14 +206,14 @@ test('Chat reports unsupported types and unverified scope without recording the 
     [request(commandMethod, 1, { turnId: 'other' }), 'command', 'turn_unverified'],
     [request(commandMethod, 2, { availableDecisions: ['acceptForSession'] }), 'command', 'missing_single_accept'],
     [request(commandMethod, 3, { kind: 'writeStdin', environmentId: 'remote' }), 'input', 'nonlocal_environment'],
-    [request(commandMethod, 4, { networkApprovalContext: true }), 'network', 'unsupported_request'],
-    [request(commandMethod, 5, { kind: 'future' }), 'command', 'unsupported_request'],
+    [request(commandMethod, 4, { networkApprovalContext: true }), 'network', 'unsupported_request', 'invalid_network_context'],
+    [request(commandMethod, 5, { kind: {} }), 'command', 'unsupported_request', 'invalid_command_kind'],
     [request('item/permissions/requestApproval', 6, { permissions: {} }), 'permissions', 'unsupported_permissions'],
-    [request('item/other/requestApproval', 7), 'unknown', 'unsupported_request'],
+    [request('item/other/requestApproval', 7), 'unknown', 'unsupported_request', 'unsupported_method'],
   ];
-  for (const [frame, kind, reasonCode] of cases) {
+  for (const [frame, kind, reasonCode, detailCode] of cases) {
     assert.equal(current.observeServer(frame), undefined);
-    assert.deepEqual(skipped.pop(), { kind, reasonCode });
+    assert.deepEqual(skipped.pop(), detailCode ? { kind, reasonCode, detailCode } : { kind, reasonCode });
     assert.equal(current.observeClient({ id: frame.id, result: {} }), true);
   }
   assert.deepEqual([...current.candidates()], []);
@@ -527,7 +540,7 @@ test('Chat verifies the active bundle and starts OFF again after an executable u
       t.after(() => peer.close());
       socket.once('connect', () => authenticateChatPeer(peer, secret, 'relay', () => {
         peer.receive = message => control.receive(message);
-        peer.send({ type: 'appServer', executable, status });
+        peer.send({ type: 'appServer', executable, status, bridgeRevision: BRIDGE_REVISION });
       }));
       return { peer, writes, closed, propose: id => control.consider(current.observeServer(request(commandMethod, id))) };
     }
@@ -546,6 +559,19 @@ test('Chat verifies the active bundle and starts OFF again after an executable u
     incompatible.peer.close();
     await incompatible.closed;
 
+    const oldSocket = createConnection(chatPipe(pid));
+    const oldPeer = new ChatPeer(oldSocket);
+    const oldClosed = new Promise(resolve => oldPeer.onClose(resolve));
+    oldSocket.once('connect', () => authenticateChatPeer(oldPeer, secret, 'relay', () => {
+      oldPeer.send({ type: 'appServer', executable: codexExecutable, status: 'ready', bridgeRevision: BRIDGE_REVISION - 1 });
+    }));
+    await waitUntil(() => host.sessionIssue === 'bridge_unverified');
+    host.toggle();
+    assert.equal(host.active, false);
+    assert.equal(host.connected, false);
+    oldPeer.close();
+    await oldClosed;
+
     const original = attach(codexExecutable);
     await waitUntil(() => host.connected && !host.changing);
     assert.equal(host.active, false);
@@ -554,6 +580,22 @@ test('Chat verifies the active bundle and starts OFF again after an executable u
     original.propose(17);
     await waitUntil(() => audits.length === 1);
     assert.deepEqual(original.writes, [{ id: 17, result: { decision: 'accept' } }]);
+
+    const staleSocket = createConnection(chatPipe(pid));
+    const stalePeer = new ChatPeer(staleSocket);
+    const staleClosed = new Promise(resolve => stalePeer.onClose(resolve));
+    staleSocket.once('connect', () => authenticateChatPeer(stalePeer, secret, 'relay', () => {
+      stalePeer.send({ type: 'appServer', executable: codexExecutable, status: 'ready' });
+    }));
+    await waitUntil(() => host.sessionIssue === 'bridge_unverified');
+    assert.equal(host.active, false);
+    assert.equal(host.connected, false);
+    stalePeer.close();
+    await staleClosed;
+    await waitUntil(() => host.connected && !host.changing);
+    assert.equal(host.active, false);
+    host.toggle();
+    await waitUntil(() => host.active);
 
     const updatedExecutable = codexExecutable.replace('official', 'updated-official');
     host.setCodexExecutable(updatedExecutable);
@@ -600,7 +642,7 @@ test('Chat isolates windows, forwards MCP requests and handles visible automatic
       }, () => true);
       socket.on('connect', () => authenticateChatPeer(peer, token, 'relay', () => {
         peer.receive = message => controller.receive(message);
-        peer.send({ type: 'appServer', executable: codexExecutable, status: 'ready' });
+        peer.send({ type: 'appServer', executable: codexExecutable, status: 'ready', bridgeRevision: BRIDGE_REVISION });
       }));
       peer.onClose(() => controller.close());
       t.after(() => peer.close());
@@ -621,6 +663,13 @@ test('Chat isolates windows, forwards MCP requests and handles visible automatic
     assert.deepEqual(a.writes, [{ id: 17, result: { decision: 'accept' } }]);
     assert.deepEqual(b.writes, []);
     assert.equal(audited[0].pid, firstPid);
+
+    a.current.observeServer(request(commandMethod, 31,
+      { kind: { private: 'do-not-log' }, command: 'private command', reason: 'private reason' }));
+    await waitUntil(() => skipped.length === 1);
+    assert.deepEqual(skipped[0], { pid: firstPid, kind: 'command', reasonCode: 'unsupported_request',
+      detailCode: 'invalid_command_kind' });
+    assert.doesNotMatch(JSON.stringify(skipped[0]), /private|do-not-log/);
 
     const mcp = mcpRequest(30);
     assert.equal(a.current.observeServer(mcp), undefined);

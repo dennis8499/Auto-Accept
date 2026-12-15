@@ -3,7 +3,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { CLI_SETTING, LAUNCHER, bundledCodex, configureChat, missingBridge, ownedBridge, relayBackend, restoreChat } = require('../out/chatInstall');
+const { BRIDGE_REVISION, CLI_SETTING, LAUNCHER, bundledCodex, configureChat, missingBridge, ownedBridge, relayBackend,
+  restoreChat, updateManagedChat } = require('../out/chatInstall');
 
 function fixture(t, initial = {}, version = '91.0.2') {
   const scratch = fs.realpathSync.native(os.tmpdir());
@@ -40,7 +41,9 @@ function fixture(t, initial = {}, version = '91.0.2') {
     writeSyncExclusions: async sync => { writes.push(['sync', sync]); state.sync = sync; },
   };
   const configure = (directory = official.directory) => configureChat(settings, storage, build, code, directory);
-  return { official, addBundle, settings, state, writes, configure, storage, restore: () => restoreChat(settings, storage) };
+  return { official, addBundle, settings, state, writes, configure, storage, build, code,
+    update: canUpdate => updateManagedChat(settings, storage, build, code, official.directory, canUpdate),
+    restore: () => restoreChat(settings, storage) };
 }
 
 const windows = { skip: process.platform !== 'win32' };
@@ -152,6 +155,33 @@ test('Chat setup preserves user owned paths and Sync exclusions', windows, async
   assert.equal(f.state.cli, 'C:\\another\\codex.exe');
 });
 
+test('Chat replaces a stale file even when the bridge revision is current', windows, async t => {
+  const f = fixture(t, { sync: ['editor.fontSize'] });
+  const first = await f.configure();
+  fs.writeFileSync(path.join(path.dirname(first.launcher), 'chatProtocol.js'), 'old relay contents');
+  const repaired = await f.update();
+  assert.notEqual(repaired.launcher, first.launcher);
+  assert.equal(repaired.bridgeRevision, BRIDGE_REVISION);
+  assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
+  assert.deepEqual(f.state.sync, ['editor.fontSize', CLI_SETTING]);
+  assert.equal(await f.restore(), true);
+  assert.equal(f.state.cli, undefined);
+  assert.deepEqual(f.state.sync, ['editor.fontSize']);
+});
+
+test('Automatic updates never install over an unmanaged path or after cancellation', windows, async t => {
+  const f = fixture(t, { cli: 'C:\\custom\\codex.exe' });
+  assert.equal(await f.update(), undefined);
+  assert.deepEqual(f.writes, []);
+  f.state.cli = undefined;
+  const initial = await f.configure();
+  fs.writeFileSync(path.join(path.dirname(initial.launcher), 'chatProtocol.js'), 'old relay contents');
+  const before = f.writes.length;
+  assert.equal(await f.update(() => false), undefined);
+  assert.equal(f.state.cli, initial.launcher);
+  assert.equal(f.writes.length, before);
+});
+
 test('Chat settings rollback a partial setup and serialize concurrent installs', windows, async t => {
   const f = fixture(t);
   const originalWrite = f.settings.writeCli;
@@ -208,7 +238,7 @@ test('Chat repairs a missing launcher configuration and can restore its settings
 test('Chat replaces an older relay even when the official Codex version is unchanged', windows, async t => {
   for (const [name, bridgeRevision] of [
     ['Unversioned relay', undefined], ['Revision 3 relay', 3], ['Revision 4 relay', 4], ['Revision 5 relay', 5], ['Revision 6 relay', 6],
-    ['Revision 7 relay', 7], ['Revision 8 relay', 8],
+    ['Revision 7 relay', 7], ['Revision 8 relay', 8], ['Revision 9 relay', 9],
   ]) {
     await t.test(name, async testContext => {
       const f = fixture(testContext, { cli: null, sync: ['editor.fontSize'] });
@@ -219,7 +249,7 @@ test('Chat replaces an older relay even when the official Codex version is uncha
 
       const repaired = await f.configure();
       assert.notEqual(repaired.launcher, installed.launcher);
-      assert.equal(repaired.bridgeRevision, 9);
+      assert.equal(repaired.bridgeRevision, BRIDGE_REVISION);
       assert.equal(repaired.ideVersion, installed.ideVersion);
       assert.equal(fs.readFileSync(path.join(path.dirname(repaired.launcher), 'chatProtocol.js'), 'utf8'), 'test resource');
       assert.equal(fs.readFileSync(repaired.launcher + '.config', 'utf8'), 'test resource');
