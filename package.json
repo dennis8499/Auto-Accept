@@ -2,7 +2,7 @@
   "name": "codex-auto-accept",
   "displayName": "Codex Auto-Accept",
   "description": "在 VS Code 終端和官方 Codex Chat 自動接受支援的單次操作核准。",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "publisher": "local-codex",
   "license": "MIT",
   "repository": {
@@ -63,6 +63,11 @@
       {
         "command": "codexAutoAccept.restoreChat",
         "title": "Codex Auto-Accept: 還原 Codex Chat 設定",
+        "enablement": "isWindows && !remoteName"
+      },
+      {
+        "command": "codexAutoAccept.recoverChat",
+        "title": "Codex Auto-Accept: 復原 Codex Chat 啟動方式",
         "enablement": "isWindows && !remoteName"
       },
       {

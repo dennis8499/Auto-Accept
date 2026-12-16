@@ -11,7 +11,7 @@ export interface ChatStatus {
   detail: string;
   active: boolean;
   canRestore: boolean;
-  action?: 'extensions' | 'configure' | 'reload' | 'toggle';
+  action?: 'extensions' | 'configure' | 'recover' | 'reload' | 'toggle';
 }
 
 interface ChatSetup extends Omit<ChatStatus, 'active'> {
@@ -95,14 +95,14 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
     const ready = owned && sync?.includes(CLI_SETTING) && bridgeMatches(owned, bundle, process.execPath, buildDirectory);
     const available = { officialDirectory: extension.extensionPath, version, executable: bundle.executable, canRestore };
     if (missing) {
-      return { ...available, label: '需修復', action: 'configure', managedUpdate: true,
-        detail: detected + '本機轉接器設定檔已遺失。選擇修復設定以重建，或還原為官方預設啟動方式。' };
+      return { ...available, label: '需修復', action: 'recover', managedUpdate: true,
+        detail: detected + '本機轉接器設定檔已遺失。可重建 Auto-Accept 轉接器，或還原官方啟動方式。' };
     }
     if (ready) {
       return { ...available, installation: owned, label: '等連線', action: 'reload',
         detail: detected + '等待此視窗的官方 Codex Chat 連線。請開啟 Codex 側邊欄，或重新載入 VS Code。' };
     }
-    return { ...available, label: owned ? '需修復' : '未設定', action: 'configure', managedUpdate: !!owned,
+    return { ...available, label: owned ? '需修復' : '未設定', action: owned ? 'recover' : 'configure', managedUpdate: !!owned,
       detail: detected + (owned ? '請更新本機轉接器設定。' : '請設定 Codex Chat 自動核准。') };
   }
 
@@ -113,7 +113,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
       return { label: '更新中', detail: '正在更新此設定檔的 Codex Chat 轉接器。', active: false, canRestore };
     }
     if (setup.managedUpdate && updateError) {
-      return { label: '更新失敗', detail: updateError, action: 'configure', active: false, canRestore };
+      return { label: '更新失敗', detail: updateError, action: 'recover', active: false, canRestore };
     }
     if (host?.sessionIssue) {
       const issue = host.sessionIssue;
@@ -136,7 +136,7 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
           action: 'toggle', active, canRestore };
     }
     if (setup.installation && connectionError) {
-      return { label: '連線失敗', detail: connectionError, action: 'reload', active, canRestore };
+      return { label: '連線失敗', detail: connectionError, action: 'recover', active, canRestore };
     }
     return { label, detail, action, active, canRestore };
   }
@@ -267,7 +267,8 @@ export function activateChat(vscode: typeof VSCode, context: VSCode.ExtensionCon
         if (status.action === 'configure') {
           const action = await vscode.window.showInformationMessage(status.detail, '開啟設定');
           if (action === '開啟設定') await vscode.commands.executeCommand('codexAutoAccept.configureChat');
-        } else if (status.action === 'reload') offerReload(status.detail);
+        } else if (status.action === 'recover') await vscode.commands.executeCommand('codexAutoAccept.recoverChat');
+        else if (status.action === 'reload') offerReload(status.detail);
         else void vscode.window.showInformationMessage(status.detail);
       }
     }),

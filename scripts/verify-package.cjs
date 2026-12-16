@@ -42,7 +42,7 @@ assert.deepEqual(manifest.contributes.commands, localManifest.contributes.comman
 assert.deepEqual(manifest.contributes.configuration, localManifest.contributes.configuration);
 assert.deepEqual(manifest.contributes.commands.map(command => command.command), [
   'codexAutoAccept.openMenu', 'codexAutoAccept.toggle', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
-  'codexAutoAccept.restoreChat', 'codexAutoAccept.toggleChat',
+  'codexAutoAccept.restoreChat', 'codexAutoAccept.recoverChat', 'codexAutoAccept.toggleChat',
 ]);
 const expected = new Set([
   '[Content_Types].xml', 'extension.vsixmanifest', 'extension/package.json', 'extension/readme.md', 'extension/LICENSE.txt',
@@ -62,7 +62,8 @@ assert.ok(![...files.keys()].some(name => /(?:\.wasm|\.rs|Cargo\.(?:toml|lock))$
 const launcher = files.get('extension/out/chat-launcher.exe');
 assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
 assert.match(files.get('extension/out/chat-launcher.exe.config').toString('utf8'), /\.NETFramework,Version=v4\.7\.2/);
-for (const text of ['PowerShell 7', '等待 Codex', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat']) {
+for (const text of ['PowerShell 7', '等待 Codex', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
+  'codexAutoAccept.recoverChat']) {
   assert.ok(files.get('extension/readme.md').toString('utf8').includes(text), 'README documents ' + text);
 }
 assert.equal(files.get('extension/LICENSE.txt').toString('utf8').replace(/\r\n/g, '\n'),

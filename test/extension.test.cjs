@@ -189,6 +189,7 @@ function host(t, options = {}) {
     records: event => logs.map(log => log.record).filter(record => !event || record.event === event),
     failLogs: () => { throwLogs = true; },
     toggle: () => commands.get('codexAutoAccept.toggle')(),
+    recoverChat: () => commands.get('codexAutoAccept.recoverChat')(),
     openMenu: () => commands.get(status.command)(),
     startCmd: () => commands.get('codexAutoAccept.startCmd')(),
     start: (value, target = a) => events.start.fire({ terminal: target, execution: value }),
@@ -296,7 +297,7 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   const openChat = h.openMenu();
   const chatMenu = h.quickPicks.at(-1);
   assert.deepEqual(Array.from(chatMenu.items, item => item.label), [
-    'Codex CLI', 'Codex Chat', '以 CMD 啟動 Codex', '還原 Codex Chat 設定',
+    'Codex CLI', 'Codex Chat', '以 CMD 啟動 Codex', '復原 Codex Chat…',
   ]);
   chatMenu.choose(chatMenu.items[1]);
   await openChat;
@@ -311,6 +312,32 @@ test('One status bar menu switches the current CLI terminal and Chat independent
   assert.deepEqual(h.invokedCommands, [['codexAutoAccept.toggleChat']]);
   assert.equal(h.records('autoAccept.enabled').length, 1);
   session.finish();
+});
+
+test('Chat recovery offers repair and official restore without acting until selected', async t => {
+  const h = host(t, { connectedChat: true });
+  const repair = h.recoverChat();
+  let recovery = h.quickPicks.at(-1);
+  assert.deepEqual(Array.from(recovery.items, item => item.label), [
+    '修復 Auto-Accept', '還原官方 Codex Chat',
+  ]);
+  recovery.choose(recovery.items[0]);
+  await repair;
+  assert.deepEqual(h.invokedCommands, [['codexAutoAccept.configureChat']]);
+
+  const restore = h.recoverChat();
+  recovery = h.quickPicks.at(-1);
+  recovery.choose(recovery.items[1]);
+  await restore;
+  assert.deepEqual(h.invokedCommands, [
+    ['codexAutoAccept.configureChat'], ['codexAutoAccept.restoreChat'],
+  ]);
+
+  const cancel = h.recoverChat();
+  recovery = h.quickPicks.at(-1);
+  recovery.choose(undefined);
+  await cancel;
+  assert.equal(h.invokedCommands.length, 2);
 });
 
 test('Canceling the status menu or switching terminals before selection leaves both modes OFF', async t => {
@@ -380,9 +407,14 @@ test('The Chat menu updates when the official extension or CLI settings change',
   assert.match(h.status.text, /Chat 更新失敗$/);
   const repair = h.openMenu();
   const actions = h.quickPicks.at(-1);
-  assert.match(actions.items[1].description, /修復設定/);
-  assert.ok(actions.items.some(item => item.label === '還原 Codex Chat 設定'));
-  actions.choose(undefined);
+  assert.match(actions.items[1].description, /復原選項/);
+  actions.choose(actions.items[1]);
+  await settle();
+  const recovery = h.quickPicks.at(-1);
+  assert.deepEqual(Array.from(recovery.items, item => item.label), [
+    '修復 Auto-Accept', '還原官方 Codex Chat',
+  ]);
+  recovery.choose(undefined);
   await repair;
 
   chatSetup.settings['chatgpt.cliExecutable'] = undefined;

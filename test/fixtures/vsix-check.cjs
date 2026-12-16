@@ -10,6 +10,7 @@ exports.run = async () => {
   const commands = await vscode.commands.getCommands(true);
   assert.ok(commands.includes('codexAutoAccept.toggle'));
   assert.ok(commands.includes('codexAutoAccept.configureChat'));
+  assert.ok(commands.includes('codexAutoAccept.recoverChat'));
   for (const file of ['chat-launcher.exe', 'chat-launcher.exe.config']) {
     assert.ok(fs.existsSync(path.join(installed.extensionPath, 'out', file)), file + ' must be packaged');
   }

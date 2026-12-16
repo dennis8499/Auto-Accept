@@ -8,15 +8,15 @@
 
 VS Code 1.109 起的整合式終端需要 Windows 10 1809 或更新版本；更早版本的 VS Code 在舊系統上的可用性需另行確認。詳見 [VS Code 終端說明](https://code.visualstudio.com/docs/terminal/advanced)。
 
-使用本機建置的 `codex-auto-accept-0.2.11.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
+使用本機建置的 `codex-auto-accept-0.2.13.vsix`，或從 [GitHub Releases](https://github.com/dennis8499/Auto-Accept/releases/latest) 下載已發布的版本，再於 VS Code 的擴充套件頁面選擇「… → Install from VSIX…」開啟它。也可以在這個專案目錄執行：
 
 ```powershell
-code --install-extension .\codex-auto-accept-0.2.11.vsix --force
+code --install-extension .\codex-auto-accept-0.2.13.vsix --force
 ```
 
 ## 使用
 
-點擊右下角的 **Codex Auto-Accept**，或從命令選單執行 `codexAutoAccept.openMenu`。同一個選單顯示 **Codex CLI** 與 **Codex Chat** 的狀態和操作。
+點擊右下角的 **Codex Auto-Accept**，或從命令選單執行 `codexAutoAccept.openMenu`。同一個選單顯示 **Codex CLI** 與 **Codex Chat** 的狀態和操作。Chat 啟動路徑遺失時，可執行 `codexAutoAccept.recoverChat` 選擇重建 Auto-Accept 轉接器，或還原官方啟動方式。
 
 ### 使用 Codex CLI
 
@@ -47,11 +47,11 @@ Chat 啟動器的執行環境目標為 Windows 10 1803 以上或 Windows 11，�
 2. 開啟官方 Codex 側邊欄後，從狀態列選單或 `codexAutoAccept.toggleChat` 切換此視窗的 Chat 開關。視窗重新載入、轉接器斷線或工作區變動時回到 OFF。
 3. 要復原啟動方式，請執行 **還原 Codex Chat 設定**（`codexAutoAccept.restoreChat`），再重新載入 VS Code。
 
-**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後，套件會核對並自動更新由自己管理的轉接器；舊程序仍在使用時會提示重新載入，不會強制中斷視窗。更新或重新載入後 Chat 預設為 OFF。**更新失敗**時，可選取該項重試或還原設定。
+**找不到**時，選取 **Codex Chat** 可開啟 Extensions 並查看官方 Codex 的安裝或啟用狀態。**來源待確認**或**協定待確認**時，可在官方側邊欄處理核准。升級 Auto-Accept 後，套件會核對並自動更新由自己管理的轉接器；舊程序仍在使用時會提示重新載入，不會強制中斷視窗。更新或重新載入後 Chat 預設為 OFF。**更新失敗**或顯示 **需修復** 時，從選單或命令 `codexAutoAccept.recoverChat` 選擇修復或還原。
 
-**重新安裝後無法開啟 Chat 或日誌顯示 `chat-launcher.exe ENOENT`** 時，請等待受管理的轉接器自動更新，再重新載入視窗。即使整個轉接器目錄遺失，也能重建目前設定檔內由此外掛產生的路徑。若要先恢復官方 Chat，選擇 **還原 Codex Chat 設定**。原始 `bridge.json` 已遺失時，還原會重設失效路徑並保留原有的 Settings Sync 排除清單。無法辨識的自訂路徑或損壞的設定檔仍會顯示 **設定衝突**，請在 VS Code 使用者設定檢查 `chatgpt.cliExecutable`。
+**Chat 無法啟動、顯示連線失敗，或日誌出現 `chat-launcher.exe ENOENT`** 時，先確認目前 VS Code 設定檔已安裝 **Codex Auto-Accept**。若轉接器目錄遺失，安裝本擴充套件後會辨識由它產生的失效路徑並重建；重新載入後 Chat 自動核准預設 OFF。若不使用 Auto-Accept，執行 **復原 Codex Chat 啟動方式**並選擇 **還原官方 Codex Chat**。擴充套件已移除而無法執行此命令時，在 VS Code 使用者設定重設 `chatgpt.cliExecutable`，再重新載入。原始 `bridge.json` 已遺失時，還原會保留 Settings Sync 排除清單及其他使用者設定。無法辨識的自訂路徑仍會顯示 **設定衝突**。
 
-設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定移除指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入。
+設定指令會將本機轉接器裝到 VS Code 的擴充儲存目錄，寫入應用程式層的開發用設定 `chatgpt.cliExecutable`，並在 `settingsSync.ignoredSettings` 排除該鍵，以免同步本機檔案路徑。若該設定已有自訂的執行檔路徑，狀態會保留 OFF 並顯示衝突。解除安裝前可用還原指令恢復。若已移除擴充套件，可在 VS Code 使用者設定重設指向 `local-codex.codex-auto-accept` 的 `chatgpt.cliExecutable`，再重新載入；若要繼續使用自動核准，先將 VSIX 安裝至目前設定檔，再選擇修復。
 
 Chat 自動核准適用於指令、檔案修改、網路、終端輸入，以及可辨識的本回合權限請求。回合工作目錄必須位於此視窗的受信任本機工作區內。明確辨識為指令執行核准時，也支援新增的字串類型；若請求提供選項，必須包含單次同意，未提供選項時採用 CLI 的單次同意預設值。符合條件的本人確認請求也會自動同意。一般提問、MCP 工具核准及資料填寫表單由官方 Codex 處理。視窗之外、遠端、WSL 對話與無法辨識的核准格式走官方流程。
 

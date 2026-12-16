@@ -1,5 +1,13 @@
 # 驗證紀錄
 
+## 2026-12-16 v0.2.13 Codex Chat 啟動復原
+
+- 實際設定檔的 `chatgpt.cliExecutable` 指向已遺失的 Auto-Accept 啟動器，且未安裝 Auto-Accept；官方 Codex `26.1212.42035` 因此無法啟動受覆寫的 App Server。已安裝 v0.2.13 並確認自動重建啟動器與 `bridge.json`，新版轉接器改用目前官方擴充套件內的 App Server `0.178.0-alpha.5`。
+- `npm test` 通過 234 項。新增復原選單測試確認「修復 Auto-Accept」與「還原官方 Codex Chat」需由使用者選取，取消不改設定。
+- 官方 Codex `26.1212.42035` 的隔離 Chat 整合通過 11 項，涵蓋遺失轉接器修復、核准、重新載入、多視窗、更新及還原。
+- `npm run package`、`npm run verify:package`、`npm run test:vsix` 通過。v0.2.13 VSIX 為 60,832 bytes，SHA-256：`8EBB5B6317F898F9D28D886C15C4BFDF9A9B9368184ADC382F0496F594B8F18B`。已安裝至目前 VS Code 設定檔。
+- 目前設定已指向存在且驗證通過的啟動器；橋接清單與官方 v26.1212 執行檔一致。仍需重新載入原有 VS Code 視窗，讓官方 Chat App Server 以修復後路徑啟動；尚未在日常設定檔完成側邊欄連線冒煙驗收。
+
 ## 2026-12-15 v0.2.11 Chat 與 CLI 核准對齊
 
 - `npm test` 通過 228 項，無略過。包含五類核准、單次同意預設值、本人確認、自動審查、工作區隔離及 MCP 手動處理。

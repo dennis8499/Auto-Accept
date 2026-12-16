@@ -94,6 +94,29 @@ export function activate(context: vscode.ExtensionContext): void {
     return chat?.getStatus() ?? unavailableChat;
   }
 
+  async function recoverChat(): Promise<void> {
+    const current = chatStatus();
+    if (!current.canRestore) {
+      void vscode.window.showInformationMessage(current.detail);
+      return;
+    }
+    const actions: MenuItem[] = [
+      { label: '修復 Auto-Accept', description: '重建此設定檔遺失的轉接器；重新載入後自動核准維持 OFF。',
+        run: () => vscode.commands.executeCommand('codexAutoAccept.configureChat') },
+      { label: '還原官方 Codex Chat', description: '移除受管理的啟動器覆寫，改用官方擴充套件內附的 Codex。',
+        run: () => vscode.commands.executeCommand('codexAutoAccept.restoreChat') },
+    ];
+    const selection = await vscode.window.showQuickPick(actions, {
+      title: '復原 Codex Chat 啟動方式', placeHolder: current.detail,
+    });
+    if (disposed || !selection) return;
+    if (!chatStatus().canRestore) {
+      void vscode.window.showInformationMessage('Chat 狀態已變更，請重新開啟復原選單。');
+      return;
+    }
+    await selection.run?.();
+  }
+
   function updateStatus(): void {
     if (disposed) return;
     const cli = cliStatus(vscode.window.activeTerminal);
@@ -121,6 +144,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const chatActions = {
       extensions: { label: '查看擴充套件', command: 'workbench.extensions.search', args: ['@id:openai.chatgpt'] },
       configure: { label: codexChat.canRestore ? '修復設定' : '開始設定', command: 'codexAutoAccept.configureChat' },
+      recover: { label: '復原選項', command: 'codexAutoAccept.recoverChat' },
       reload: { label: '重新載入視窗', command: 'workbench.action.reloadWindow' },
       toggle: { label: codexChat.active ? '關閉自動核准' : '開啟自動核准', command: 'codexAutoAccept.toggleChat' },
     };
@@ -139,8 +163,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const items = [cliItem, chatItem];
     if (process.platform === 'win32' && available) items.push({ label: '以 CMD 啟動 Codex', run: startCmd });
-    if (codexChat.canRestore) items.push({ label: '還原 Codex Chat 設定',
-      run: () => vscode.commands.executeCommand('codexAutoAccept.restoreChat') });
+    if (codexChat.canRestore && codexChat.action !== 'recover') items.push({ label: '復原 Codex Chat…',
+      run: () => vscode.commands.executeCommand('codexAutoAccept.recoverChat') });
     const selection = await vscode.window.showQuickPick(items, { title: 'Codex Auto-Accept' });
     if (!disposed) await selection?.run?.();
   }
@@ -373,6 +397,7 @@ export function activate(context: vscode.ExtensionContext): void {
   status.command = 'codexAutoAccept.openMenu';
   status.show();
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.openMenu', openMenu));
+  subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.recoverChat', recoverChat));
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.toggle', toggle));
   subscriptions.push(vscode.commands.registerCommand('codexAutoAccept.startCmd', startCmd));
   subscriptions.push(vscode.window.onDidChangeActiveTerminal(updateStatus));
