@@ -1,5 +1,4 @@
-import { detectApproval } from './approvalPrompt';
-import type { TerminalObservation } from './terminalCore';
+import { type ApprovalDetection, detectApproval } from './approvalPrompt';
 import { isUnicode16Mark } from './unicodeMarks';
 
 export interface ScreenSnapshot {
@@ -7,6 +6,11 @@ export interface ScreenSnapshot {
   complete: boolean;
   frame: number;
   issue?: string;
+}
+
+export interface TerminalObservation extends Omit<ScreenSnapshot, 'lines'> {
+  detection: ApprovalDetection;
+  hasText: boolean;
 }
 
 type ParseState = 'text' | 'escape' | 'csi' | 'string' | 'charset';

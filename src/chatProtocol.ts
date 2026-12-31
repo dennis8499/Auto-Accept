@@ -68,8 +68,6 @@ export interface ChatSkip {
   detailCode?: ChatSkipDetail;
 }
 
-export type ChatSkipDiagnostic = ChatSkip;
-
 export function isChatSkipReason(value: unknown): value is ChatSkipReason {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CHAT_SKIP_REASONS, value);
 }
@@ -135,7 +133,7 @@ export class ChatApprovals {
   private tracking = true;
 
   constructor(private readonly defaultLocal: () => boolean,
-    private readonly onSkipped: (diagnostic: ChatSkipDiagnostic) => void = () => {},
+    private readonly onSkipped: (diagnostic: ChatSkip) => void = () => {},
     private readonly onReviewChanged: (automatic: boolean) => void = () => {}) {}
 
   get hasAutoReview(): boolean {

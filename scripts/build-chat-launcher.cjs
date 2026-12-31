@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 
 const root = path.resolve(__dirname, '..');
-const output = path.resolve(process.argv[2] ?? path.join(root, 'out'));
+const output = path.join(root, 'out');
 const cache = path.join(root, '.cache', 'chat-launcher');
 fs.mkdirSync(cache, { recursive: true });
 const parent = fs.realpathSync.native(cache);

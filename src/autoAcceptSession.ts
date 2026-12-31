@@ -1,6 +1,5 @@
 import type { ApprovalDetection, ApprovalPrompt } from './approvalPrompt';
-import { TerminalScreen } from './terminalScreen';
-import type { TerminalObservation } from './terminalCore';
+import { type TerminalObservation, TerminalScreen } from './terminalScreen';
 
 export interface Scheduler {
   set(callback: () => void, delay: number): unknown;

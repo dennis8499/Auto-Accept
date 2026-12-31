@@ -21,7 +21,6 @@
   "main": "./out/extension.js",
   "files": [
     "LICENSE",
-    "UPSTREAM.md",
     "out/auditLog.js",
     "out/autoAcceptSession.js",
     "out/chat-launcher.exe",
@@ -79,14 +78,9 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "node scripts/compile.cjs",
-    "watch": "node scripts/build-chat-launcher.cjs && tsc -watch -p ./",
+    "compile": "tsc -p . && node scripts/build-chat-launcher.cjs",
     "test": "npm run compile && node --test test/*.test.cjs",
-    "test:integration": "node scripts/run-integration.cjs --build",
-    "test:chat-integration": "node scripts/run-chat-integration.cjs --build",
-    "test:vsix": "node scripts/run-vsix-smoke.cjs",
-    "benchmark": "node --expose-gc scripts/benchmark-terminal.cjs",
-    "package": "vsce package --no-dependencies --allow-missing-repository",
+    "package": "vsce package --no-dependencies",
     "verify:package": "node scripts/verify-package.cjs"
   },
   "devDependencies": {

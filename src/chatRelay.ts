@@ -7,7 +7,7 @@ import type { Readable, Writable } from 'node:stream';
 import { BRIDGE_REVISION, readBridge, relayBackend } from './chatInstall';
 import { authenticateChatPeer, chatPipe, ChatPeer, MAX_FRAME_BYTES } from './chatIpc';
 import { AppServerStatus, ChatApproval, ChatApprovals, chatInitializeRequest, chatInitializeResult,
-  JsonObject, ChatSkipDiagnostic, parseObject, RequestId } from './chatProtocol';
+  ChatSkip, JsonObject, parseObject, RequestId } from './chatProtocol';
 
 const HOST_PID = 'CODEX_AUTO_ACCEPT_CHAT_HOST_PID';
 const LAUNCHER_PID = 'CODEX_AUTO_ACCEPT_CHAT_LAUNCHER_PID';
@@ -106,7 +106,7 @@ export class RelayApprovals {
     if (this.enabled && this.canWrite()) this.send({ type: 'review', generation: this.generation, automatic });
   }
 
-  reportSkip(diagnostic: ChatSkipDiagnostic): void {
+  reportSkip(diagnostic: ChatSkip): void {
     if (!this.enabled || !this.canWrite()) return;
     this.send({ type: 'skipped', generation: this.generation, ...diagnostic });
   }

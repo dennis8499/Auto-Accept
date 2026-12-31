@@ -57,14 +57,13 @@ for (const allowed of localManifest.files) {
   verifyArtifact(allowed);
 }
 assert.deepEqual([...files.keys()].sort(), [...expected].sort(), 'VSIX contains exactly the allowed files');
-assert.ok(![...files.keys()].some(name => /(?:\.wasm|\.rs|Cargo\.(?:toml|lock))$/i.test(name)),
-  'VSIX must not contain Rust or WebAssembly artifacts');
 const launcher = files.get('extension/out/chat-launcher.exe');
 assert.equal(launcher.subarray(0, 2).toString('ascii'), 'MZ');
 assert.match(files.get('extension/out/chat-launcher.exe.config').toString('utf8'), /\.NETFramework,Version=v4\.7\.2/);
+const readme = files.get('extension/readme.md').toString('utf8');
 for (const text of ['PowerShell 7', '等待 Codex', 'codexAutoAccept.startCmd', 'codexAutoAccept.configureChat',
-  'codexAutoAccept.recoverChat']) {
-  assert.ok(files.get('extension/readme.md').toString('utf8').includes(text), 'README documents ' + text);
+  'codexAutoAccept.recoverChat', 'varfmx/claude-code-auto-accept', 'UNICODE-NOTICES.txt']) {
+  assert.ok(readme.includes(text), 'README documents ' + text);
 }
 assert.equal(files.get('extension/LICENSE.txt').toString('utf8').replace(/\r\n/g, '\n'),
   fs.readFileSync(path.join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n'));

@@ -2,7 +2,6 @@ out/
 node_modules/
 *.vsix
 *.vsix.map
-.vscode-test/
 .cache/
 src/bin/
 src/obj/
